@@ -8,10 +8,50 @@ RecipientResponse = Literal["accept", "decline"]
 DonationIntentStatus = Literal["standby", "confirmed", "cancelled_no_surplus"]
 DonationSizeClass = Literal["none_likely", "small", "medium", "large"]
 EndOfServiceOutcome = Literal["nothing_left", "some_left", "not_sure"]
+TransportMode = Literal["partner_vehicle", "self_collect", "donor_delivers", "none"]
+AllocationStatus = Literal["OFFERED", "ACCEPTED", "PICKED_UP", "DELIVERED", "FAILED", "CANCELLED"]
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class RecipientModel(StrictModel):
+    """Seed recipient — all values flagged 'assumed'; not verified with any real partner."""
+    id: str = Field(min_length=2, max_length=80)
+    name: str = Field(min_length=2, max_length=120)
+    kind: Literal["food_bank", "charity", "compost_partner"]
+    accepted_categories: list[str] = Field(default_factory=list)
+    min_qty_kg: float = Field(default=0.0, ge=0, le=5000)
+    max_qty_kg: float | None = Field(default=None, ge=0, le=5000)
+    diet_rules: list[str] = Field(default_factory=list)
+    hours: str = Field(default="assumed", max_length=200)
+    transport_mode: TransportMode = "partner_vehicle"
+    logistics_provider: str | None = None
+    vehicle_capacity_kg: float | None = None  # None = unset; never assume capacity
+    temperature_controlled_vehicle: bool | None = None  # None = unknown
+    assumed: bool = True  # Always True for seeded data
+
+
+class AllocationItem(StrictModel):
+    dish_id: str = Field(min_length=1, max_length=160)
+    qty_kg: float = Field(gt=0, le=5000)
+
+
+class AllocationRecord(StrictModel):
+    id: str = Field(min_length=4, max_length=120)
+    job_id: str = Field(min_length=4, max_length=120)
+    recipient_id: str = Field(min_length=2, max_length=80)
+    recipient_name: str = Field(default="", max_length=120)
+    items: list[AllocationItem] = Field(default_factory=list)
+    transport_mode: TransportMode = "partner_vehicle"
+    logistics_provider: str | None = None
+    eta_min: int | None = Field(default=None, ge=0, le=1440)
+    temp_controlled_confirmed: bool | None = None
+    pickup_code: str = Field(default="", max_length=20)
+    delivery_code: str = Field(default="", max_length=20)
+    status: AllocationStatus = "OFFERED"
+    total_qty_kg: float = Field(default=0.0, ge=0)
 
 
 class EventMenuItem(StrictModel):
@@ -187,9 +227,13 @@ class JobCommand(StrictModel):
         "ADHOC_REQUESTED",
         "CHEF_CONFIRMED",
         "OFFER_ACCEPTED",
+        "OFFER_PARTIALLY_ACCEPTED",
         "OFFER_DECLINED",
+        "TRANSPORT_CONFIRMED",
         "PICKUP_CONFIRMED",
         "DELIVERY_CONFIRMED",
+        "ALLOCATION_DELIVERED",
+        "ALLOCATION_FAILED",
         "COMPOST_CONFIRMED",
         "HUMAN_TAKEOVER",
         "DEMO_CLOCK_CHANGED",

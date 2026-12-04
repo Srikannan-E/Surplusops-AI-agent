@@ -98,10 +98,17 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
       await command(type, 'recipient', { reason })
     } else {
       const partial = selectedDishes.length !== job.dishes.length
-      await command(type, 'recipient', {
-        accepted_items: selectedDishes,
-        ...(partial ? { accepted_weight_kg: Number(acceptedWeight) } : {}),
-      })
+      if (partial) {
+        // v2.1: use OFFER_PARTIALLY_ACCEPTED for partial selections
+        await command('OFFER_PARTIALLY_ACCEPTED', 'recipient', {
+          accepted_items: selectedDishes,
+          accepted_weight_kg: Number(acceptedWeight),
+        })
+      } else {
+        await command('OFFER_ACCEPTED', 'recipient', {
+          accepted_items: selectedDishes,
+        })
+      }
     }
     setReason('')
   }
@@ -132,14 +139,33 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
             setAcceptedSelection({ batchId: job.batch_id, dishes: next })
           }} type="checkbox" />{dish}</label>)}
         </fieldset>
-        {selectedDishes.length > 0 && selectedDishes.length < job.dishes.length && <label className="portal-field">Estimated weight for accepted dishes (kg)<input inputMode="decimal" min="0.1" max={job.estimated_weight_kg} step="0.1" type="number" value={acceptedWeight} onChange={(event) => setAcceptedWeight(event.target.value)} /></label>}
+        {selectedDishes.length > 0 && selectedDishes.length < job.dishes.length && <label className="portal-field">Estimated weight for accepted dishes (kg) <span className="assumed-badge">Required for partial</span><input inputMode="decimal" min="0.1" max={job.estimated_weight_kg} step="0.1" type="number" value={acceptedWeight} onChange={(event) => setAcceptedWeight(event.target.value)} /></label>}
         <div className="offer-data"><div><span>Allergens</span><strong>{job.allergens.join(', ') || 'None listed'}</strong></div><div><span>Halal status</span><strong>{job.halal_status}</strong></div><div><span>Time left to place it safely</span><strong className={remaining < 900 ? 'urgent-text' : ''}>{clockText(remaining)}</strong></div></div>
         <p className="portal-caveat">Dietary details are venue-provided, not independently verified. An offer is not food-safety certification.</p>
         <div className="preset-response"><span>Story response: {presetLabel}{presetAccepts ? '' : ` · ${presetReason}`}</span><button className="text-button" disabled={pending} onClick={() => void applyPreset()} type="button">Use story response</button></div>
-        <button className="button button-primary portal-wide" disabled={pending || selectedDishes.length === 0 || (selectedDishes.length !== job.dishes.length && (!acceptedWeight || Number(acceptedWeight) <= 0 || Number(acceptedWeight) > job.estimated_weight_kg))} onClick={() => void submit('OFFER_ACCEPTED')} type="button">Yes, we'll take it</button>
-        <div className="decline-block"><span>Choose a reason if you can't take it</span><div className="reason-chips">{['No capacity', 'Pickup window too short', 'Food type not accepted'].map((value) => <button aria-pressed={reason === value} className={`reason-chip${reason === value ? ' selected' : ''}`} key={value} onClick={() => setReason(value)} type="button">{value}</button>)}</div><button className="button button-outline portal-wide" disabled={pending || !reason} onClick={() => void submit('OFFER_DECLINED')} type="button">No</button></div>
+        <button className="button button-primary portal-wide" disabled={pending || selectedDishes.length === 0 || (selectedDishes.length !== job.dishes.length && (!acceptedWeight || Number(acceptedWeight) <= 0 || Number(acceptedWeight) > job.estimated_weight_kg))} onClick={() => void submit('OFFER_ACCEPTED')} type="button">Yes, we’ll take it{selectedDishes.length < job.dishes.length ? ' (partial)' : ''}</button>
+        <div className="decline-block"><span>Choose a reason if you can’t take it</span><div className="reason-chips">{['No capacity', 'Pickup window too short', 'Food type not accepted'].map((value) => <button aria-pressed={reason === value} className={`reason-chip${reason === value ? ' selected' : ''}`} key={value} onClick={() => setReason(value)} type="button">{value}</button>)}</div><button className="button button-outline portal-wide" disabled={pending || !reason} onClick={() => void submit('OFFER_DECLINED')} type="button">No</button></div>
       </section>       : delivered ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Food received</h2><p>The delivery PIN was confirmed and the handover is complete.</p></section>
-        : accepted && targetTier === job.current_tier ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Waiting for driver</h2><p>{currentRecipient} accepted the offer. Keep the food ready for the simulated pickup scan.</p><span className="status-pill status-accepted">{job.status}</span>{handoverDetails && <div className="recipient-pin"><p>Share these per-job credentials with the assigned driver only.</p><QRCodeSVG aria-label="Pickup code for the driver" value={handoverDetails.pickup_code} size={128} /><span>Recipient pickup code · 8 digits</span><strong className="recipient-pin-code">{handoverDetails.pickup_code}</strong><span>Driver enters this delivery PIN at handover · 6 digits</span><strong className="recipient-pin-code">{handoverDetails.delivery_pin}</strong></div>}{pinError && <p className="inline-error" role="alert">{pinError}</p>}</section>
+        : accepted && targetTier === job.current_tier ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Waiting for driver</h2><p>{currentRecipient} accepted the offer. Keep the food ready for the simulated pickup scan.</p>
+          {/* v2.1: transport confirmation */}
+          {job.allocations && job.allocations.some(a => a.status === 'OFFERED' && a.recipient_id !== 'recipient-compost') && <form className="transport-confirm-form" onSubmit={(e) => {
+            e.preventDefault()
+            const form = e.currentTarget
+            const who = (form.elements.namedItem('who') as HTMLInputElement).value
+            const eta = Number((form.elements.namedItem('eta') as HTMLInputElement).value)
+            const tempCtrl = (form.elements.namedItem('temp_controlled') as HTMLInputElement).checked
+            void command('TRANSPORT_CONFIRMED', 'recipient', { who, eta_min: eta, temp_controlled: tempCtrl })
+          }}>
+            <h3 style={{ margin: '12px 0 8px', fontSize: '15px' }}>Confirm transport details <span className="assumed-badge">Required</span></h3>
+            <label className="portal-field">Logistics provider / vehicle<input name="who" placeholder="e.g. Partner vehicle · Acme logistics" required /></label>
+            <label className="portal-field">Estimated ETA (minutes)<input name="eta" type="number" min="1" max="120" defaultValue="20" required /></label>
+            <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '14px' }}>
+              <input name="temp_controlled" type="checkbox" />
+              Temperature-controlled vehicle <span className="assumed-badge">Required for cooked items</span>
+            </label>
+            <button className="button button-primary portal-wide" disabled={pending} type="submit">Confirm transport</button>
+          </form>}
+          {handoverDetails && <div className="recipient-pin"><p>Share these per-job credentials with the assigned driver only.</p><QRCodeSVG aria-label="Pickup code for the driver" value={handoverDetails.pickup_code} size={128} /><span>Recipient pickup code · 8 digits</span><strong className="recipient-pin-code">{handoverDetails.pickup_code}</strong><span>Driver enters this delivery PIN at handover · 6 digits</span><strong className="recipient-pin-code">{handoverDetails.delivery_pin}</strong></div>}{pinError && <p className="inline-error" role="alert">{pinError}</p>}</section>
         : job.status === 'COMPOST_REQUESTED' || job.cancelled ? <section className="portal-state-card stop-state"><span className="state-symbol">!</span><h2>Offer cancelled</h2><p>Do not collect or consume. The batch has been stopped and routed away from human consumption.</p></section>
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>{job.heads_up_sent && !job.end_of_service_outcome ? 'Waiting for end of service' : 'No open offer'}</h2><p>{job.heads_up_sent ? 'The heads-up is only an estimate. A confirmed offer will appear after the chef reports actual surplus.' : 'An incoming offer will appear here when the chef confirms intake on the command console.'}</p></section>}
     </div>

@@ -46,3 +46,15 @@ For each route, capture a screenshot into `screenshots/` (names in the last colu
 | Route steps (R1 to R9) | From the cited pages and excerpts. Confirm each by opening the page. |
 | Lead times | Only R4 has a published figure (press). Others are unpublished. |
 | Screenshots | Not yet captured. Add them to `screenshots/`. |
+
+## 5. v2.1 assumed-requirement log (29 Nov 2026)
+
+The following requirements were added to the codebase as `assumed=True` pending regulatory confirmation.
+Each surfaces an **ASSUMED** badge in the UI and is logged in every TRANSPORT_CONFIRMED event.
+
+| Requirement | Source cited | Status |
+|---|---|---|
+| Cooked hot/chilled items require a temperature-controlled vehicle | C22 (DM FSD GU63 — not yet read in full) | **ASSUMED** — badge shown to user; policy_gate blocks transport confirmation without `temp_controlled=True` for hot/chilled items |
+| Compost booking does not compete with the safe-window countdown | Operational reasoning — compost is a scheduled collection, not a live delivery | **ASSUMED** — implemented as booking semantics; policy_gate never blocks `request_compost_booking` on window grounds |
+| Partial acceptance residual routes directly to compost (next slot) | Operational reasoning — no alternative recipient contacted for residual to avoid re-rocking the ladder | **ASSUMED** — deterministic; residual allocated to `recipient-compost` automatically |
+| Food Bank and two charities are seed recipients; actual partner onboarding is manual | No live API; partners are simulated | **ASSUMED** — all recipients carry `assumed=True`; no real partner data transmitted |

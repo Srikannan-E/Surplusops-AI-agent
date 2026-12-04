@@ -5,6 +5,47 @@ export type ServiceId =
   | 'registered-charity'
   | 'ne-ma-style-report'
 
+export type TransportMode = 'partner_vehicle' | 'self_collect' | 'donor_delivers' | 'none'
+export type AllocationStatus = 'OFFERED' | 'ACCEPTED' | 'PICKED_UP' | 'DELIVERED' | 'FAILED' | 'CANCELLED'
+
+export type AllocationItem = {
+  dish_id: string
+  qty_kg: number
+}
+
+export type AllocationRecord = {
+  id: string
+  job_id: string
+  recipient_id: string
+  recipient_name: string
+  items: AllocationItem[]
+  transport_mode: TransportMode
+  logistics_provider: string | null
+  eta_min: number | null
+  temp_controlled_confirmed: boolean | null
+  pickup_code: string
+  delivery_code: string
+  status: AllocationStatus
+  total_qty_kg: number
+  created_at: string
+}
+
+export type Recipient = {
+  id: string
+  name: string
+  kind: 'food_bank' | 'charity' | 'compost_partner'
+  accepted_categories: string[]
+  min_qty_kg: number
+  max_qty_kg: number | null
+  diet_rules: string[]
+  hours: string
+  transport_mode: TransportMode
+  logistics_provider: string | null
+  vehicle_capacity_kg: number | null
+  temperature_controlled_vehicle: boolean | null
+  assumed: boolean
+}
+
 export type PortalRecord = {
   id: string
   service: ServiceId
@@ -140,6 +181,10 @@ export type DemoJob = {
   approved_items?: string[]
   compost_only?: string[]
   token_usage?: { prompt_tokens: number; output_tokens: number; calls: number }
+  // v2.1 fields
+  allocations?: AllocationRecord[]
+  residual_items?: string[]
+  confirmed_untouched_kg?: number | null
 }
 
 export type EventMenuItem = {
@@ -190,9 +235,13 @@ export type JobCommandType =
   | 'ADHOC_REQUESTED'
   | 'CHEF_CONFIRMED'
   | 'OFFER_ACCEPTED'
+  | 'OFFER_PARTIALLY_ACCEPTED'
   | 'OFFER_DECLINED'
+  | 'TRANSPORT_CONFIRMED'
   | 'PICKUP_CONFIRMED'
   | 'DELIVERY_CONFIRMED'
+  | 'ALLOCATION_DELIVERED'
+  | 'ALLOCATION_FAILED'
   | 'COMPOST_CONFIRMED'
   | 'HUMAN_TAKEOVER'
   | 'DEMO_CLOCK_CHANGED'

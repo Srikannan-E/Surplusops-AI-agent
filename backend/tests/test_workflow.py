@@ -958,5 +958,260 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(active_count, 1)
 
 
+class AllocationTests(unittest.TestCase):
+    """v2.1 allocation, transport, residual, and compost semantics tests."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp_dir = tempfile.TemporaryDirectory()
+        storage.DB_PATH = Path(cls.temp_dir.name) / "alloc_test.sqlite3"
+        storage.initialize_storage()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp_dir.cleanup()
+
+    def setUp(self):
+        with storage._connect() as connection:
+            connection.execute("DELETE FROM portal_records")
+            connection.execute("DELETE FROM simulation_events")
+            connection.execute("DELETE FROM demo_jobs")
+            connection.execute("DELETE FROM demo_commands")
+            connection.execute("DELETE FROM allocations")
+        self.client = TestClient(app)
+
+    def _chef_confirm(self, batch_id, dishes, weight_kg=24.0):
+        return self.client.post(
+            f"/api/jobs/{batch_id}/commands",
+            json={
+                "type": "CHEF_CONFIRMED",
+                "actor": "chef",
+                "payload": {
+                    "dishes": dishes,
+                    "photo_name": "test.jpg",
+                    "untouched_confirmed": True,
+                    "handling_history_confirmed": True,
+                    "estimated_weight_kg": weight_kg,
+                },
+                "idempotency_key": f"chef-{batch_id}",
+            },
+        )
+
+    def _get_active(self):
+        return self.client.get("/api/jobs/active").json()
+
+    def _cmd(self, batch_id, cmd_type, actor, payload=None, key=None):
+        return self.client.post(
+            f"/api/jobs/{batch_id}/commands",
+            json={
+                "type": cmd_type,
+                "actor": actor,
+                "payload": payload or {},
+                "idempotency_key": key or f"{cmd_type}-{batch_id}",
+            },
+        )
+
+    # -----------------------------------------------------------------------
+    # 1. Recipients endpoint returns ASSUMED badge
+    # -----------------------------------------------------------------------
+    def test_recipients_endpoint_returns_assumed_flag(self):
+        response = self.client.get("/api/recipients")
+        self.assertEqual(response.status_code, 200)
+        recipients = response.json()
+        self.assertGreaterEqual(len(recipients), 4)
+        for r in recipients:
+            self.assertTrue(r["assumed"], f"Recipient {r['id']} missing assumed=True")
+        ids = {r["id"] for r in recipients}
+        self.assertIn("recipient-food-bank", ids)
+        self.assertIn("recipient-compost", ids)
+
+    # -----------------------------------------------------------------------
+    # 2. Partial acceptance creates allocation + residual goes to compost
+    # -----------------------------------------------------------------------
+    def test_partial_accept_creates_allocation_and_compost_residual(self):
+        job = self._get_active()
+        batch_id = job["batch_id"]
+        self._chef_confirm(batch_id, ["Vegetable biryani", "Wrapped fruit boxes"], 24.0)
+        job = self._get_active()
+        self.assertEqual(job["status"], "OFFERING")
+        # Partially accept - take biryani only
+        resp = self._cmd(
+            batch_id, "OFFER_PARTIALLY_ACCEPTED", "recipient",
+            {"accepted_items": ["Vegetable biryani"], "accepted_weight_kg": 19.0},
+            key="partial-accept-01",
+        )
+        self.assertIn(resp.status_code, {200, 201}, msg=resp.text)
+        job = self._get_active()
+        # Should have an allocation and a compost allocation
+        allocations = self.client.get(f"/api/jobs/{batch_id}/allocations").json()
+        self.assertGreaterEqual(len(allocations), 1)
+        human_allocs = [a for a in allocations if a["recipient_id"] != "recipient-compost"]
+        compost_allocs = [a for a in allocations if a["recipient_id"] == "recipient-compost"]
+        self.assertEqual(len(human_allocs), 1)
+        self.assertGreaterEqual(len(compost_allocs), 1)
+        self.assertIn("Wrapped fruit boxes", job["compost_only"])
+        # Event chain should contain OFFER_PARTIALLY_ACCEPTED and RESIDUAL_COMPUTED
+        event_types = [e["type"] for e in job["events"]]
+        self.assertIn("OFFER_PARTIALLY_ACCEPTED", event_types)
+        self.assertIn("ALLOCATION_CREATED", event_types)
+        self.assertIn("RESIDUAL_COMPUTED", event_types)
+
+    # -----------------------------------------------------------------------
+    # 3. compute_residual tool: deterministic math
+    # -----------------------------------------------------------------------
+    def test_compute_residual_tool_deterministic(self):
+        from app.agent_tools import execute_tool
+        result = execute_tool("compute_residual", {"confirmed_kg": 24.0, "allocated_kg": 19.0}, {})
+        self.assertAlmostEqual(result["residual_kg"], 5.0, places=2)
+        self.assertFalse(result["fully_placed"])
+        # fully placed case
+        result2 = execute_tool("compute_residual", {"confirmed_kg": 24.0, "allocated_kg": 24.0}, {})
+        self.assertTrue(result2["fully_placed"])
+        self.assertEqual(result2["residual_kg"], 0.0)
+
+    # -----------------------------------------------------------------------
+    # 4. Quantity gate: allocation > confirmed_untouched_kg is blocked
+    # -----------------------------------------------------------------------
+    def test_allocation_above_confirmed_blocked(self):
+        job = self._get_active()
+        batch_id = job["batch_id"]
+        self._chef_confirm(batch_id, ["Vegetable biryani"], 15.0)
+        job = self._get_active()
+        self.assertEqual(job["status"], "OFFERING")
+        # Try to partially accept more than confirmed weight
+        resp = self._cmd(
+            batch_id, "OFFER_PARTIALLY_ACCEPTED", "recipient",
+            {"accepted_items": ["Vegetable biryani"], "accepted_weight_kg": 20.0},
+            key="over-qty-01",
+        )
+        self.assertEqual(resp.status_code, 422)
+
+    # -----------------------------------------------------------------------
+    # 5. Transport mode 'none' blocks policy_gate for send_offer
+    # -----------------------------------------------------------------------
+    def test_transport_mode_none_blocks_policy_gate(self):
+        from app.agent_tools import policy_gate, PolicyBlocked
+        with self.assertRaises(PolicyBlocked) as ctx:
+            policy_gate(
+                "send_offer",
+                {"confirmed_items": ["Biryani"], "pickup_eta_minutes": 10, "safety_buffer_minutes": 15,
+                 "transport_mode": "none"},
+                untouched_confirmed=True,
+                confirmed_items=["Biryani"],
+                remaining_minutes=120,
+                handling_history_confirmed=True,
+            )
+        self.assertIn("none", str(ctx.exception))
+
+    # -----------------------------------------------------------------------
+    # 6. Temperature-controlled vehicle required for cooked hot items
+    # -----------------------------------------------------------------------
+    def test_cooked_items_blocked_without_temp_controlled(self):
+        from app.agent_tools import policy_gate, PolicyBlocked
+        with self.assertRaises(PolicyBlocked) as ctx:
+            policy_gate(
+                "confirm_transport",
+                {
+                    "allocation_id": "ALLOC-TEST",
+                    "who": "self_collect",
+                    "eta_min": 20,
+                    "temp_controlled": False,
+                    "requires_temp_controlled": True,
+                    "safety_buffer_minutes": 15,
+                },
+                untouched_confirmed=True,
+                confirmed_items=["Biryani"],
+                remaining_minutes=120,
+                handling_history_confirmed=True,
+            )
+        self.assertIn("temperature-controlled", str(ctx.exception))
+
+    # -----------------------------------------------------------------------
+    # 7. ETA + buffer > remaining window is blocked
+    # -----------------------------------------------------------------------
+    def test_eta_plus_buffer_exceeds_window_blocked(self):
+        from app.agent_tools import policy_gate, PolicyBlocked
+        with self.assertRaises(PolicyBlocked) as ctx:
+            policy_gate(
+                "confirm_transport",
+                {
+                    "allocation_id": "ALLOC-TEST",
+                    "who": "partner_vehicle",
+                    "eta_min": 50,
+                    "temp_controlled": True,
+                    "requires_temp_controlled": False,
+                    "safety_buffer_minutes": 15,
+                },
+                untouched_confirmed=True,
+                confirmed_items=["Biryani"],
+                remaining_minutes=60,  # 50 + 15 = 65 > 60 → blocked
+                handling_history_confirmed=True,
+            )
+        self.assertIn("ETA", str(ctx.exception))
+
+    # -----------------------------------------------------------------------
+    # 8. Compost booking is never blocked by policy_gate (safe window irrelevant)
+    # -----------------------------------------------------------------------
+    def test_compost_booking_not_blocked_by_safe_window(self):
+        from app.agent_tools import policy_gate, PolicyBlocked
+        # Even at t=0 (remaining_minutes=0), compost must not raise
+        try:
+            policy_gate(
+                "request_compost_booking",
+                {"reason": "test", "weight_kg": 5.0},
+                untouched_confirmed=True,
+                confirmed_items=["Biryani"],
+                remaining_minutes=0,
+                handling_history_confirmed=True,
+            )
+        except PolicyBlocked as exc:
+            self.fail(f"Compost booking was wrongly blocked: {exc}")
+
+    # -----------------------------------------------------------------------
+    # 9. check_transport_requirements tool — eligible path
+    # -----------------------------------------------------------------------
+    def test_check_transport_requirements_food_bank_eligible(self):
+        result = execute_tool("check_transport_requirements", {
+            "recipient_id": "recipient-food-bank",
+            "item_categories": ["hot"],
+            "requires_temp_controlled": False,
+        }, {})
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["transport_mode"], "partner_vehicle")
+        self.assertTrue(result.get("assumed"))
+
+    # -----------------------------------------------------------------------
+    # 10. check_transport_requirements — unknown recipient blocked
+    # -----------------------------------------------------------------------
+    def test_check_transport_requirements_unknown_recipient(self):
+        result = execute_tool("check_transport_requirements", {
+            "recipient_id": "recipient-unknown-xyz",
+            "item_categories": ["hot"],
+            "requires_temp_controlled": False,
+        }, {})
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["transport_mode"], "none")
+
+    # -----------------------------------------------------------------------
+    # 11. Allocations endpoint returns correct data for a job
+    # -----------------------------------------------------------------------
+    def test_allocations_endpoint_returns_job_allocations(self):
+        job = self._get_active()
+        batch_id = job["batch_id"]
+        self._chef_confirm(batch_id, ["Vegetable biryani", "Wrapped fruit boxes"], 24.0)
+        resp = self._cmd(
+            batch_id, "OFFER_PARTIALLY_ACCEPTED", "recipient",
+            {"accepted_items": ["Vegetable biryani"], "accepted_weight_kg": 19.0},
+            key="alloc-endpoint-01",
+        )
+        self.assertIn(resp.status_code, {200, 201})
+        allocs = self.client.get(f"/api/jobs/{batch_id}/allocations").json()
+        self.assertGreaterEqual(len(allocs), 1)
+        for alloc in allocs:
+            self.assertEqual(alloc["job_id"], batch_id)
+            self.assertIn("status", alloc)
+            self.assertIn("total_qty_kg", alloc)
+
+
 if __name__ == "__main__":
     unittest.main()

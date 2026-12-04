@@ -79,6 +79,30 @@ def initialize_storage() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS allocations (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                recipient_id TEXT NOT NULL,
+                recipient_name TEXT NOT NULL DEFAULT '',
+                items_json TEXT NOT NULL DEFAULT '[]',
+                transport_mode TEXT NOT NULL DEFAULT 'partner_vehicle',
+                logistics_provider TEXT,
+                eta_min INTEGER,
+                temp_controlled_confirmed INTEGER,
+                pickup_code TEXT NOT NULL DEFAULT '',
+                delivery_code TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'OFFERED',
+                total_qty_kg REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_allocations_job_id ON allocations(job_id)"
+        )
         columns = {
             row["name"]
             for row in connection.execute("PRAGMA table_info(simulation_events)").fetchall()
@@ -404,3 +428,104 @@ def get_command_result(idempotency_key: str) -> dict[str, Any] | None:
         if row
         else None
     )
+
+
+# ---------------------------------------------------------------------------
+# Allocation helpers
+# ---------------------------------------------------------------------------
+
+def save_allocation(allocation: dict[str, Any]) -> None:
+    """Insert or replace an allocation record."""
+    now = utc_now()
+    with _lock, _connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO allocations(
+                id, job_id, recipient_id, recipient_name, items_json,
+                transport_mode, logistics_provider, eta_min,
+                temp_controlled_confirmed, pickup_code, delivery_code,
+                status, total_qty_kg, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                recipient_name = excluded.recipient_name,
+                items_json = excluded.items_json,
+                transport_mode = excluded.transport_mode,
+                logistics_provider = excluded.logistics_provider,
+                eta_min = excluded.eta_min,
+                temp_controlled_confirmed = excluded.temp_controlled_confirmed,
+                pickup_code = excluded.pickup_code,
+                delivery_code = excluded.delivery_code,
+                status = excluded.status,
+                total_qty_kg = excluded.total_qty_kg,
+                updated_at = excluded.updated_at
+            """,
+            (
+                allocation["id"],
+                allocation["job_id"],
+                allocation["recipient_id"],
+                allocation.get("recipient_name", ""),
+                json.dumps(allocation.get("items", [])),
+                allocation.get("transport_mode", "partner_vehicle"),
+                allocation.get("logistics_provider"),
+                allocation.get("eta_min"),
+                (
+                    1 if allocation.get("temp_controlled_confirmed") is True
+                    else 0 if allocation.get("temp_controlled_confirmed") is False
+                    else None
+                ),
+                allocation.get("pickup_code", ""),
+                allocation.get("delivery_code", ""),
+                allocation.get("status", "OFFERED"),
+                float(allocation.get("total_qty_kg", 0)),
+                allocation.get("created_at", now),
+                now,
+            ),
+        )
+
+
+def get_allocation(allocation_id: str) -> dict[str, Any] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM allocations WHERE id = ?",
+            (allocation_id,),
+        ).fetchone()
+    return _row_to_allocation(row) if row else None
+
+
+def list_job_allocations(job_id: str) -> list[dict[str, Any]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM allocations WHERE job_id = ? ORDER BY created_at ASC",
+            (job_id,),
+        ).fetchall()
+    return [_row_to_allocation(row) for row in rows]
+
+
+def update_allocation_status(allocation_id: str, status: str) -> None:
+    with _lock, _connect() as connection:
+        connection.execute(
+            "UPDATE allocations SET status = ?, updated_at = ? WHERE id = ?",
+            (status, utc_now(), allocation_id),
+        )
+
+
+def _row_to_allocation(row: Any) -> dict[str, Any]:
+    tc = row["temp_controlled_confirmed"]
+    return {
+        "id": row["id"],
+        "job_id": row["job_id"],
+        "recipient_id": row["recipient_id"],
+        "recipient_name": row["recipient_name"],
+        "items": json.loads(row["items_json"]),
+        "transport_mode": row["transport_mode"],
+        "logistics_provider": row["logistics_provider"],
+        "eta_min": row["eta_min"],
+        "temp_controlled_confirmed": (
+            True if tc == 1 else False if tc == 0 else None
+        ),
+        "pickup_code": row["pickup_code"],
+        "delivery_code": row["delivery_code"],
+        "status": row["status"],
+        "total_qty_kg": row["total_qty_kg"],
+        "created_at": row["created_at"],
+    }

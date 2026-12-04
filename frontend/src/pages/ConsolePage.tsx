@@ -677,10 +677,15 @@ const toolTitles: Record<string, string> = {
   generate_handover_codes: 'Prepare secure handover codes',
   record_handover: 'Record custody handover',
   escalate_to_human: 'Alert a human',
-  request_compost_booking: 'Request compost collection',
+  request_compost_booking: 'Request compost collection (booking)',
   submit_food_bank_request: 'Prepare Food Bank request',
   seal_audit_record: 'Seal the event record',
   calculate_impact: 'Estimate meals and impact',
+  // v2.1 new tools
+  check_transport_requirements: 'Check transport eligibility',
+  confirm_transport: 'Record transport confirmation',
+  split_allocation: 'Split allocation for capacity',
+  compute_residual: 'Compute residual quantity',
 }
 
 function agentStepTitle(event: JobEvent) {
@@ -714,16 +719,38 @@ function agentStepSummary(event: JobEvent) {
   return String(event.payload.rationale ?? event.summary)
 }
 
+function AllocationPanel({ job }: { job: DemoJob }) {
+  const allocs = job.allocations ?? []
+  if (!allocs.length) return <section className="details-content"><h3>Allocations</h3><p className="simple-hint">No allocations yet — created after partial or full acceptance.</p></section>
+  return <section className="details-content"><h3>Allocations</h3>
+    <ul className="details-checks" style={{ gap: '0.75rem' }}>
+      {allocs.map((alloc) => <li key={alloc.id} style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '0.2rem' }}>
+        <strong>{alloc.recipient_name || alloc.recipient_id}</strong>
+        <span>{(alloc.items.map((i) => i.dish_id).join(', ')) || '(all items)'} · {alloc.total_qty_kg} kg</span>
+        <span style={{ fontSize: '0.78rem', color: 'var(--color-muted, #888)' }}>
+          {alloc.transport_mode.replace('_', ' ')}
+          {alloc.logistics_provider ? ` · ${alloc.logistics_provider}` : ''}
+          {alloc.eta_min != null ? ` · ETA ${alloc.eta_min} min` : ''}
+          {alloc.temp_controlled_confirmed != null ? ` · Temp-ctrl: ${alloc.temp_controlled_confirmed ? 'Yes ✓' : 'No ✗'}` : ''}
+        </span>
+        <span className={`status-pill status-${alloc.status.toLowerCase()}`}>{alloc.status}</span>
+        {alloc.recipient_id === 'recipient-compost' && <small style={{ fontSize: '0.74rem', color: 'var(--color-muted, #888)' }}>Booking — next available slot (not time-raced)</small>}
+      </li>)}
+    </ul>
+  </section>
+}
+
 function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) {
-  const [tab, setTab] = useState<'Timeline' | 'Checks' | 'Record'>('Timeline')
+  const [tab, setTab] = useState<'Timeline' | 'Checks' | 'Record' | 'Allocations'>('Timeline')
+  const hasAllocs = (job.allocations?.length ?? 0) > 0
   return <div className="simple-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <aside aria-label="Details" aria-modal="true" className="simple-drawer" role="dialog">
       <div className="simple-drawer-heading"><h2>Details</h2><button aria-label="Close details" className="simple-close" onClick={onClose} type="button">×</button></div>
       <div aria-label="Details sections" className="simple-tabs" role="tablist">
-        {(['Timeline', 'Checks', 'Record'] as const).map((value) => <button aria-selected={tab === value} id={`details-tab-${value.toLowerCase()}`} key={value} onClick={() => setTab(value)} role="tab" type="button">{value}</button>)}
+        {(['Timeline', 'Checks', 'Record', 'Allocations'] as const).map((value) => <button aria-selected={tab === value} id={`details-tab-${value.toLowerCase()}`} key={value} onClick={() => setTab(value)} role="tab" type="button">{value}{value === 'Allocations' && hasAllocs ? ` (${job.allocations!.length})` : ''}</button>)}
       </div>
       <div aria-labelledby={`details-tab-${tab.toLowerCase()}`} role="tabpanel">
-        {tab === 'Timeline' ? <TimelinePanel events={job.events} /> : tab === 'Checks' ? <ChecksPanel job={job} /> : <RecordPanel job={job} />}
+        {tab === 'Timeline' ? <TimelinePanel events={job.events} /> : tab === 'Checks' ? <ChecksPanel job={job} /> : tab === 'Allocations' ? <AllocationPanel job={job} /> : <RecordPanel job={job} />}
       </div>
     </aside>
   </div>
@@ -785,6 +812,11 @@ function WorkingView({ job }: { job: DemoJob }) {
   const isTakingOver = job.status === 'HUMAN_TAKEOVER'
   const journeyJob = isTakingOver ? { ...job, status: 'OFFERING' } : job
   const agentEvents = job.events.filter((event) => ['TOOL_CALL', 'POLICY_BLOCK', 'FALLBACK'].includes(event.type))
+  // v2.1: allocations and residual
+  const allocations = job.allocations ?? []
+  const humanAllocs = allocations.filter((a) => a.recipient_id !== 'recipient-compost')
+  const compostAlloc = allocations.find((a) => a.recipient_id === 'recipient-compost')
+  const residualItems = job.residual_items ?? []
   return <main className="simple-main working-view">
     <IntakeStepper active="Place" />
     <section className="working-hero">
@@ -794,6 +826,22 @@ function WorkingView({ job }: { job: DemoJob }) {
       <p className="countdown-caption">Time left to place it safely</p>
     </section>
     <Journey job={journeyJob} />
+    {/* v2.1: Allocation chips */}
+    {humanAllocs.length > 0 && <section className="allocation-chips" aria-label="Allocations">
+      {humanAllocs.map((alloc) => <div className={`allocation-chip allocation-chip-${alloc.status.toLowerCase()}`} key={alloc.id}>
+        <strong>{alloc.recipient_name}</strong>
+        <span>{alloc.items.map((i) => i.dish_id).join(', ') || '(all items)'} · {alloc.total_qty_kg} kg</span>
+        {alloc.eta_min != null && <small>ETA {alloc.eta_min} min{alloc.temp_controlled_confirmed ? ' · 🌡 Temp-ctrl ✓' : ''}</small>}
+        <span className={`status-pill status-${alloc.status.toLowerCase()}`}>{alloc.status}</span>
+      </div>)}
+      {compostAlloc && <div className="allocation-chip allocation-chip-compost" key={compostAlloc.id}>
+        <strong>Compost partner (simulated)</strong>
+        <span>{compostAlloc.items.map((i) => i.dish_id).join(', ')} · {compostAlloc.total_qty_kg} kg</span>
+        <small>Booking — next available slot</small>
+        <span className="status-pill status-offered">BOOKING</span>
+      </div>}
+      {residualItems.length > 0 && <p className="residual-line">Remaining: {residualItems.join(', ')} → Compost (booking)</p>}
+    </section>}
     <section className="simple-current-status" aria-live="polite">
       <p><strong>Now:</strong> {isTakingOver ? 'A person has taken over this rescue.' : latest?.summary ?? 'Finding a safe home for this food.'}</p>
       {earlier.length > 0 && <p><strong>Earlier:</strong> {earlier.join(' · ')}</p>}
@@ -820,7 +868,7 @@ function WorkingView({ job }: { job: DemoJob }) {
       })}</ol> : <p>Preparing the event and checking safe options.</p>}
       <p className="agent-panel-footnote">Each row shows the action, result, tool name, and run time. Partner steps are marked simulated.</p>
     </section>
-    <p className="simple-fallback">If nobody can take it: Food Bank, then compost, then a person steps in.</p>
+    <p className="simple-fallback">If nobody can take it: Food Bank, then compost (booking — not time-raced), then a person steps in.</p>
     {escalation && !['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) && <section className="simple-alert"><span>A person has been alerted</span><button className="simple-primary" disabled={pending} onClick={() => void command('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold reached' })} type="button">Take over</button></section>}
     <button className="simple-secondary details-button" onClick={() => setDrawerOpen(true)} type="button">Details</button>
     {drawerOpen && <DetailsDrawer job={job} onClose={() => setDrawerOpen(false)} />}
@@ -830,6 +878,9 @@ function WorkingView({ job }: { job: DemoJob }) {
 function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () => void }) {
   const outcome = getOutcome(job)
   const delivered = outcome === 'delivered'
+  const allocations = job.allocations ?? []
+  const humanAllocs = allocations.filter((a) => a.recipient_id !== 'recipient-compost')
+  const compostAlloc = allocations.find((a) => a.recipient_id === 'recipient-compost')
   return <main className="simple-main done-view">
     <section className="done-card">
       <span aria-hidden="true" className="done-check">{delivered ? '✓' : outcome === 'compost' ? '♻' : '✓'}</span>
@@ -837,9 +888,12 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
         <p className="simple-eyebrow">DONE</p>
         <h1>{job.estimated_weight_kg} kg reached people tonight</h1>
         <p className="done-meals">estimate: about {Math.round(job.estimated_weight_kg / 0.4)} meals</p>
+        {humanAllocs.length > 1 && <p className="done-meals" style={{ fontSize: '0.9rem' }}>{humanAllocs.length} allocations delivered</p>}
+        {compostAlloc && <p className="done-meals" style={{ fontSize: '0.85rem' }}>Residual ({compostAlloc.total_qty_kg} kg) → Compost partner (simulated) booking</p>}
       </> : outcome === 'compost' ? <>
         <p className="simple-eyebrow">DONE</p>
         <h1>Composted. No safe home was found in time. Record saved.</h1>
+        <p className="done-meals" style={{ fontSize: '0.85rem' }}>Compost partner (simulated) booking — record sealed.</p>
       </> : outcome === 'no_surplus' ? <>
         <p className="simple-eyebrow">DONE</p>
         <h1>No surplus remained. The standby slot was released and the hotel record was saved.</h1>

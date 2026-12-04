@@ -80,6 +80,35 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
         ToolDefinition("calculate_impact", _object_schema({"weight_kg": _number, "co2e_factor": _number}), _object_schema({"meals_estimate": _number, "co2e_estimate": _number}), False, False, False, "Calculate labelled estimates using stated factors."),
         ToolDefinition("generate_labels", _object_schema({"batch_id": _string, "items": _array}), _object_schema({"generated": _bool}), True, False, False, "Generate demo batch labels from confirmed item data."),
         ToolDefinition("assign_batch", _object_schema({"batch_id": _string}), _object_schema({"assigned": _bool}), False, False, False, "Assign a batch identifier to confirmed surplus."),
+        # --- v2.1 new tools ---
+        ToolDefinition(
+            "check_transport_requirements",
+            _object_schema({"recipient_id": _string, "item_categories": _array, "requires_temp_controlled": _bool}),
+            _object_schema({"eligible": _bool, "reason": _string, "transport_mode": _string}),
+            False, False, False,
+            "Deterministically check transport eligibility for a recipient; never assume capacity.",
+        ),
+        ToolDefinition(
+            "confirm_transport",
+            _object_schema({"allocation_id": _string, "who": _string, "eta_min": {"type": "integer"}, "temp_controlled": _bool}),
+            _object_schema({"confirmed": _bool, "allocation_id": _string}),
+            True, True, True,
+            "Record transport confirmation (who, ETA, temperature-controlled) for an allocation.",
+        ),
+        ToolDefinition(
+            "split_allocation",
+            _object_schema({"allocation_id": _string, "split_kg": _number, "reason": _string}),
+            _object_schema({"split": _bool, "new_allocation_id": _string}),
+            True, True, False,
+            "Propose splitting an allocation when vehicle capacity is exceeded.",
+        ),
+        ToolDefinition(
+            "compute_residual",
+            _object_schema({"confirmed_kg": _number, "allocated_kg": _number}),
+            _object_schema({"residual_kg": _number, "fully_placed": _bool}),
+            False, False, False,
+            "Deterministically compute residual = confirmed quantity minus sum of allocations.",
+        ),
     ]
 }
 
@@ -96,6 +125,8 @@ def policy_gate(
     confirmed_items: list[str],
     remaining_minutes: float,
     handling_history_confirmed: bool = False,
+    confirmed_kg: float | None = None,
+    allocated_kg: float = 0.0,
 ) -> None:
     if name in {"send_offer", "submit_food_bank_request"}:
         proposed_items = inputs.get("confirmed_items", inputs.get("items", []))
@@ -116,8 +147,40 @@ def policy_gate(
             raise PolicyBlocked("The safe window has expired.")
         if pickup_eta + safety_buffer > remaining_minutes:
             raise PolicyBlocked("The safe window cannot cover pickup ETA and safety buffer.")
-    if name == "request_compost_booking" and remaining_minutes > 0 and not inputs.get("forced", False):
-        raise PolicyBlocked("Compost is only selected after a deterministic fallback condition.")
+    # Transport mode gate: never offer to a recipient with transport_mode = none
+    if name in {"send_offer", "confirm_transport"}:
+        transport_mode = inputs.get("transport_mode", "partner_vehicle")
+        if transport_mode == "none":
+            raise PolicyBlocked("Recipient transport mode is 'none'; cannot place an offer.")
+    # Temperature-controlled vehicle gate for cooked (hot/chilled) items
+    if name == "confirm_transport":
+        requires_temp = inputs.get("requires_temp_controlled", False)
+        temp_confirmed = inputs.get("temp_controlled", None)
+        if requires_temp and temp_confirmed is not True:
+            raise PolicyBlocked(
+                "Cooked hot or chilled items require a temperature-controlled vehicle confirmation "
+                "(config: requires_temperature_controlled_vehicle_for_cooked = true [assumed])."
+            )
+    # ETA + buffer gate per allocation
+    if name == "confirm_transport":
+        eta_min = float(inputs.get("eta_min", 0))
+        buffer = float(inputs.get("safety_buffer_minutes", 15))
+        if remaining_minutes > 0 and eta_min + buffer > remaining_minutes:
+            raise PolicyBlocked(
+                f"ETA ({eta_min} min) plus safety buffer ({buffer} min) exceeds remaining safe window ({remaining_minutes:.0f} min)."
+            )
+    # Quantity gates
+    if name in {"split_allocation", "compute_residual"} or inputs.get("allocation_qty_kg") is not None:
+        if confirmed_kg is not None:
+            proposed_qty = float(inputs.get("allocation_qty_kg", 0))
+            if proposed_qty > 0 and allocated_kg + proposed_qty > confirmed_kg:
+                raise PolicyBlocked(
+                    f"Allocation would exceed confirmed untouched quantity ({confirmed_kg} kg)."
+                )
+    # Compost gate — compost is a booking, never blocked by safe window
+    if name == "request_compost_booking":
+        # Always allow compost — it is a booking, not a time-raced placement
+        pass
     if name == "compute_safe_window" and "minutes" in inputs:
         if inputs["minutes"] < 0:
             raise PolicyBlocked("Safety window cannot be negative.")
@@ -435,4 +498,43 @@ def execute_tool(name: str, inputs: dict[str, Any], context: dict[str, Any]) -> 
         return {"generated": True, "batch_id": inputs.get("batch_id", ""), "simulated": False}
     if name == "assign_batch":
         return {"assigned": True, "batch_id": inputs.get("batch_id", "")}
+    # --- v2.1 new tools ---
+    if name == "check_transport_requirements":
+        from app.domain.recipients import get_recipient
+        recipient_id = inputs.get("recipient_id", "")
+        requires_temp = inputs.get("requires_temp_controlled", False)
+        recipient = get_recipient(recipient_id)
+        if recipient is None:
+            return {"eligible": False, "reason": f"Recipient '{recipient_id}' not found in seed data.", "transport_mode": "none"}
+        if recipient.transport_mode == "none":
+            return {"eligible": False, "reason": "Recipient's transport mode is 'none'; cannot be offered food.", "transport_mode": "none"}
+        if requires_temp and recipient.temperature_controlled_vehicle is False:
+            return {"eligible": False, "reason": "Recipient cannot confirm a temperature-controlled vehicle for cooked items.", "transport_mode": recipient.transport_mode}
+        cap_note = "capacity unknown (assumed)" if recipient.vehicle_capacity_kg is None else f"{recipient.vehicle_capacity_kg} kg"
+        return {
+            "eligible": True,
+            "reason": "",
+            "transport_mode": recipient.transport_mode,
+            "logistics_provider": recipient.logistics_provider,
+            "vehicle_capacity_note": cap_note,
+            "assumed": True,
+        }
+    if name == "confirm_transport":
+        return {
+            "confirmed": True,
+            "allocation_id": inputs.get("allocation_id", ""),
+            "who": inputs.get("who", ""),
+            "eta_min": inputs.get("eta_min"),
+            "temp_controlled": inputs.get("temp_controlled"),
+            "simulated": True,
+        }
+    if name == "split_allocation":
+        import hashlib as _hl
+        new_id = f"ALLOC-SPLIT-{_hl.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:8].upper()}"
+        return {"split": True, "new_allocation_id": new_id, "split_kg": inputs.get("split_kg", 0)}
+    if name == "compute_residual":
+        confirmed = float(inputs.get("confirmed_kg", 0))
+        allocated = float(inputs.get("allocated_kg", 0))
+        residual = max(0.0, round(confirmed - allocated, 3))
+        return {"residual_kg": residual, "fully_placed": residual == 0.0}
     raise ValueError(f"No implementation registered for tool: {name}")

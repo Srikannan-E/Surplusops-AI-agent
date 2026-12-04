@@ -285,3 +285,63 @@ docs/                       # event schema and transitions (add)
 3. Never let an LLM output change a safety number or bypass a gate.
 4. Ask at most three clarifying questions, and only if blocked. Otherwise state assumptions and continue.
 5. Don't add heavy dependencies. Don't add any fridge, B2C or real-integration feature.
+## v2.1 — 29 Nov 2026
+
+### What changed
+
+**Recipient model**
+- New `domain/recipients.py`: four seeded recipients (Food Bank, Charity A, Charity B, Compost partner) each with `transport_mode`, `vehicle_capacity_kg`, `temperature_controlled_vehicle`, `accepted_categories`, and `assumed=True` badge.
+- New `GET /api/recipients` endpoint returns all seed recipients with the assumed flag.
+
+**Allocations**
+- New `allocations` SQLite table (auto-migrated on startup).
+- `save_allocation`, `get_allocation`, `list_job_allocations`, `update_allocation_status` helpers in `storage.py`.
+- `AllocationRecord` and `AllocationItem` Pydantic models in `models.py`.
+- Job snapshots carry `allocations`, `residual_items`, `confirmed_untouched_kg` fields (all backfilled via `_normalize_job`).
+- `GET /api/jobs/{batch_id}/allocations` returns allocations for a job.
+
+**New command handlers**
+
+| Command | Actor | What it does |
+|---|---|---|
+| `OFFER_PARTIALLY_ACCEPTED` | recipient | Creates a human-consumption allocation for accepted items; routes declined items to a compost allocation (booking, not time-raced) |
+| `TRANSPORT_CONFIRMED` | recipient | Records who, ETA, and temp-controlled flag on the most recent pending allocation; vehicle gate blocks hot/chilled items without temp control |
+| `ALLOCATION_DELIVERED` | driver | Marks allocation delivered; seals job when all allocations are done |
+| `ALLOCATION_FAILED` | agent | Marks allocation failed; routes its items to compost as a booking |
+
+**Four new agent tools**
+- `check_transport_requirements` — looks up a recipient's transport mode and eligibility
+- `confirm_transport` — records ETA + temp-controlled on an allocation
+- `split_allocation` — splits a single allocation at a vehicle capacity boundary
+- `compute_residual` — deterministic `confirmed_kg − allocated_kg`
+
+**Policy gates extended**
+- `transport_mode == "none"` → blocked on `send_offer`
+- `temp_controlled=False` for hot/chilled items → blocked on `confirm_transport`
+- `ETA + safety_buffer > remaining_minutes` → blocked on `confirm_transport`
+- `accepted_weight > confirmed_untouched_kg` → 422 on `OFFER_PARTIALLY_ACCEPTED`
+- `request_compost_booking` is **never blocked** by window (booking semantics)
+
+**Events added**
+`OFFER_PARTIALLY_ACCEPTED`, `TRANSPORT_CONFIRMED`, `ALLOCATION_CREATED`, `RESIDUAL_COMPUTED`, `ALLOCATION_DELIVERED`, `ALLOCATION_FAILED`
+
+**Compost semantics**
+- Compost is now labelled "Compost partner (simulated)" everywhere.
+- Residual items after partial acceptance and failed allocations auto-create a compost allocation (booking, not raced against the safe window).
+
+**Seed event (Story 1)**
+- Added "Wrapped fruit boxes" (ambient/packaged) to the demo banquet menu so Charity A's ambient-only restriction can be demonstrated.
+
+**Frontend**
+- `types.ts`: `AllocationRecord`, `Recipient`, `TransportMode`, `AllocationStatus` types; `DemoJob` extended with `allocations`, `residual_items`, `confirmed_untouched_kg`; `JobCommandType` extended with 4 new commands.
+- `ConsolePage.tsx`: allocation chip row between Journey and status; "Remaining → Compost (booking)" residual line; **Allocations** tab in DetailsDrawer with per-allocation detail; Done screen shows multi-allocation count and residual summary; tool titles updated for 4 new tools; fallback copy updated.
+- `Portals.tsx`: partial accept routes `OFFER_PARTIALLY_ACCEPTED`; accepted state shows transport confirmation form (who, ETA, temp-controlled checkbox) for allocations in OFFERED status.
+- `JobConsole.css`: allocation chip styles, status pills, residual line.
+
+**Tests**
+- 11 new `AllocationTests` covering: recipients endpoint + assumed badge, partial accept → allocation + compost residual, `compute_residual` math, quantity gate, transport-mode none gate, temp-controlled vehicle gate, ETA+buffer gate, compost never blocked by window, `check_transport_requirements` eligible/ineligible paths, allocations endpoint shape.
+- **43/43 tests pass** (32 original + 11 new).
+
+**Docs**
+- `evidence/EVIDENCE.md`: v2.1 changelog entry added.
+- `evidence/process-friction-log.md`: Section 5 — assumed-requirement log for temp vehicle, compost booking, partial residual, and simulated partners.

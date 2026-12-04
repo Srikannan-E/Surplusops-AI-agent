@@ -3759,3 +3759,75 @@ button:disabled {
       animation-iteration-count: 1 !important;
   }
 }
+
+/* v2.1 allocation chips */
+.allocation-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: center;
+  width: min(100%, 760px);
+  margin: 0 auto;
+}
+
+.allocation-chip {
+  display: grid;
+  gap: 4px;
+  min-width: 200px;
+  flex: 1 1 220px;
+  padding: 12px 14px;
+  border: 1px solid #bdd0c2;
+  border-radius: 10px;
+  background: #f6fbf7;
+  font-size: 14px;
+  text-align: left;
+}
+
+.allocation-chip strong {
+  font-size: 15px;
+  color: #17241f;
+}
+
+.allocation-chip span, .allocation-chip small {
+  color: #526158;
+}
+
+.allocation-chip-compost {
+  border-color: #d2c59a;
+  background: #fdf9f0;
+}
+
+.allocation-chip-delivered {
+  border-color: #a2c8a7;
+  background: #f1fbf2;
+}
+
+.allocation-chip-failed {
+  border-color: #e8aaa4;
+  background: #fff7f5;
+}
+
+/* Status pills */
+.status-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.status-offered { background: #e8f4ec; color: #1b5e30; }
+.status-accepted { background: #d6eedc; color: #145225; }
+.status-picked_up { background: #c6e3ce; color: #0e3d1a; }
+.status-delivered { background: #a2c8a7; color: #0a2d12; }
+.status-failed { background: #f8d4d1; color: #7a1f1a; }
+.status-cancelled { background: #e5e5e5; color: #555; }
+
+.residual-line {
+  width: 100%;
+  margin: 2px 0 0;
+  color: #7a6a3a;
+  font-size: 13px;
+  text-align: center;
+}

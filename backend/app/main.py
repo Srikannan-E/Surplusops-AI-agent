@@ -54,9 +54,13 @@ from app.domain.storage import (
     save_command_result,
     save_job,
     save_food_event,
+    save_allocation,
+    list_job_allocations,
+    update_allocation_status,
     utc_now,
     verify_event_chain,
 )
+from app.domain.recipients import RECIPIENTS, get_recipient, eligible_recipients
 from app.agent_tools import (
     PolicyBlocked,
     TOOL_REGISTRY,
@@ -99,14 +103,14 @@ SERVICE_MODELS = {
 SERVICE_DETAILS = [
     {
         "id": "reloop",
-        "name": "Reloop",
+        "name": "Compost partner (simulated)",
         "category": "Organic-waste fallback",
-        "description": "Simulated organic-waste collection request. No booking reaches Reloop.",
+        "description": "Simulated organic-waste collection request. No booking reaches any real compost partner.",
         "mode": "SIMULATED",
     },
     {
         "id": "collecteroo",
-        "name": "Deliveroo Collecteroo",
+        "name": "Logistics partner (simulated)",
         "category": "First-mile logistics",
         "description": "Simulated logistics request. No rider or courier is dispatched.",
         "mode": "SIMULATED",
@@ -126,6 +130,13 @@ SERVICE_DETAILS = [
         "mode": "SIMULATED",
     },
 ]
+
+# Config — all values flagged assumed
+CONFIG = {
+    "requires_temperature_controlled_vehicle_for_cooked": True,  # assumed
+    "compost_collection_lead_time_min": None,  # unset; UI shows 'next available slot'
+    "safety_buffer_minutes": 15,
+}
 
 
 @app.on_event("startup")
@@ -448,6 +459,10 @@ def _new_job_snapshot() -> dict[str, Any]:
         "pickup_temperature_c": None,
         "cancelled": False,
         "human_takeover": False,
+        # v2.1 fields
+        "allocations": [],
+        "residual_items": [],
+        "confirmed_untouched_kg": None,
     }
 
 
@@ -467,6 +482,10 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
     job.setdefault("reconcile", Reconcile().model_dump())
     job.setdefault("outcome", "")
     job.setdefault("end_of_service_outcome", "")
+    # v2.1 defaults
+    job.setdefault("allocations", [])
+    job.setdefault("residual_items", [])
+    job.setdefault("confirmed_untouched_kg", None)
     return job
 
 
@@ -523,6 +542,21 @@ def _seed_demo_event() -> None:
                 "source": "user",
                 "confirmed": True,
             },
+            {
+                # Ambient / packaged item — needed for Story 1 Charity A allocation
+                # (Charity A accepts ambient/packaged only — assumed category restriction)
+                "id": "menu-wrapped-fruit",
+                "name": "Wrapped fruit boxes",
+                "category": "Dessert",
+                "allergens": [],
+                "halal": "unknown",
+                "diet_tags": ["Vegan", "Vegetarian"],
+                "planned_qty": {"value": 50, "unit": "boxes"},
+                "holding": "ambient",
+                "serving": "packaged",
+                "source": "user",
+                "confirmed": True,
+            },
         ],
     )
     save_food_event(event.id, event.model_dump())
@@ -574,6 +608,12 @@ def _event_summary(event_type: str, payload: dict[str, Any]) -> str:
         "OFFER_SENT": f"An offer was sent to {payload.get('recipient', 'the next recipient')}.",
         "OFFER_DECLINED": f"The offer was declined: {payload.get('reason', 'no reason provided')}.",
         "OFFER_ACCEPTED": f"The offer was accepted by {payload.get('recipient', 'the recipient')}.",
+        "OFFER_PARTIALLY_ACCEPTED": f"Partial acceptance by {payload.get('recipient', 'the recipient')}: {payload.get('accepted_items', [])}.",
+        "TRANSPORT_CONFIRMED": f"Transport confirmed: {payload.get('who', 'unknown')}, ETA {payload.get('eta_min', '?')} min.",
+        "ALLOCATION_CREATED": f"Allocation created for {payload.get('recipient_name', 'recipient')}: {payload.get('total_qty_kg', '?')} kg.",
+        "RESIDUAL_COMPUTED": f"Residual: {payload.get('residual_kg', '?')} kg remaining after allocation(s).",
+        "ALLOCATION_DELIVERED": f"Allocation {payload.get('allocation_id', '')} delivered to {payload.get('recipient_name', 'recipient')}.",
+        "ALLOCATION_FAILED": f"Allocation {payload.get('allocation_id', '')} failed: {payload.get('reason', 'unknown reason')}.",
         "REPLAN": f"The rescue plan moved to {payload.get('recipient', 'the next rung')}.",
         "PICKUP_CONFIRMED": "Driver pickup and the handover temperature were recorded.",
         "DELIVERY_CONFIRMED": "The delivery PIN was verified and handover was recorded.",
@@ -842,6 +882,8 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         save_job(job["batch_id"], job)
         events = list_events(job["batch_id"])
     event_envelopes = [_event_envelope(event, index + 1) for index, event in enumerate(events)]
+    # Load allocations from DB for display
+    db_allocations = list_job_allocations(job["batch_id"])
     result = {
         **{
             key: value
@@ -850,6 +892,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         },
         "remaining_safe_seconds": remaining,
         "events": event_envelopes,
+        "allocations": db_allocations,
         "audit": _audit_summary(job["batch_id"]),
         "server_time": datetime.now(timezone.utc).isoformat(),
     }
@@ -886,9 +929,13 @@ def _validate_job_actor(command: JobCommand) -> None:
         "JOB_RESET": "organiser",
         "CHEF_CONFIRMED": "chef",
         "OFFER_ACCEPTED": "recipient",
+        "OFFER_PARTIALLY_ACCEPTED": "recipient",
         "OFFER_DECLINED": "recipient",
+        "TRANSPORT_CONFIRMED": "recipient",
         "PICKUP_CONFIRMED": "driver",
         "DELIVERY_CONFIRMED": "driver",
+        "ALLOCATION_DELIVERED": "driver",
+        "ALLOCATION_FAILED": "agent",
         "COMPOST_CONFIRMED": "composter",
         "HUMAN_TAKEOVER": "organiser",
         "DEMO_CLOCK_CHANGED": "organiser",
@@ -1181,6 +1228,9 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                     "is_estimate": False,
                 }
                 job["reconcile"]["actual_weight_kg"] = confirmation.estimated_weight_kg
+                # Set the authoritative confirmed quantity — all allocations must not exceed this
+                job["confirmed_untouched_kg"] = confirmation.estimated_weight_kg
+                job["residual_items"] = list(dishes)  # initially all items are residual
                 _append_job_event(job, "SURPLUS_CONFIRMED", command.actor, False, {
                     "estimated_weight_kg": confirmation.estimated_weight_kg,
                     "dishes": dishes,
@@ -1504,6 +1554,240 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 "Calculate labelled impact estimates for the compost outcome.",
             )
             _append_job_event(job, "AUDIT_SEALED", "system", False, {"hash_chain_verified": True})
+        elif event_type == "TRANSPORT_CONFIRMED":
+            # Record transport confirmation for the MOST RECENT allocation
+            allocations = list_job_allocations(batch_id)
+            pending = [a for a in allocations if a["status"] in {"OFFERED", "ACCEPTED"}]
+            if not pending:
+                raise HTTPException(status_code=409, detail="No allocation is awaiting transport confirmation.")
+            allocation = pending[-1]
+            allocation_id = allocation["id"]
+            who = str(payload.get("who", "")).strip()
+            eta_min = payload.get("eta_min")
+            temp_controlled = payload.get("temp_controlled")
+            if not who:
+                raise HTTPException(status_code=422, detail="Specify who is collecting (transport mode and logistics provider).")
+            if not isinstance(eta_min, (int, float)) or eta_min < 0:
+                raise HTTPException(status_code=422, detail="Enter the estimated pickup ETA in minutes.")
+            # Vehicle gate: if any item in the allocation is hot/chilled, temp_controlled is required
+            alloc_items = [i["dish_id"] for i in allocation["items"]] if allocation["items"] else job.get("approved_items", job.get("dishes", []))
+            event_obj = get_food_event(job.get("event_id", ""))
+            has_hot_chilled = False
+            if event_obj:
+                cat_map = {item["name"]: item.get("holding", "ambient") for item in event_obj.get("menu_items", [])}
+                has_hot_chilled = any(cat_map.get(dish, "ambient") in {"hot", "chilled"} for dish in alloc_items)
+            else:
+                # Fallback: check globally seeded known hot items
+                HOT_ITEMS = {"Vegetable biryani", "Grilled chicken", "Seasonal salad"}
+                has_hot_chilled = any(dish in HOT_ITEMS for dish in alloc_items)
+            if has_hot_chilled and CONFIG["requires_temperature_controlled_vehicle_for_cooked"] and temp_controlled is not True:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Cooked hot or chilled items require a temperature-controlled vehicle confirmation (assumed requirement: DM FSD GU63 not yet verified).",
+                )
+            allocation["eta_min"] = int(eta_min)
+            allocation["temp_controlled_confirmed"] = bool(temp_controlled) if temp_controlled is not None else None
+            allocation["logistics_provider"] = who
+            allocation["status"] = "ACCEPTED"
+            save_allocation(allocation)
+            _record_tool_call(
+                job,
+                "confirm_transport",
+                {"allocation_id": allocation_id, "who": who, "eta_min": int(eta_min), "temp_controlled": bool(temp_controlled) if temp_controlled is not None else None},
+                "Record transport details for the allocation.",
+            )
+            _append_job_event(job, "TRANSPORT_CONFIRMED", command.actor, True, {
+                "allocation_id": allocation_id,
+                "who": who,
+                "eta_min": int(eta_min),
+                "temp_controlled": bool(temp_controlled) if temp_controlled is not None else None,
+                "assumed_requirement": CONFIG["requires_temperature_controlled_vehicle_for_cooked"],
+            })
+        elif event_type == "OFFER_PARTIALLY_ACCEPTED":
+            if job["status"] != "OFFERING" or job["current_tier"] not in {1, 2}:
+                raise HTTPException(status_code=409, detail="No recipient offer is currently awaiting a response.")
+            tier = str(job["current_tier"])
+            recipient_name = "Food Bank" if tier == "1" else "Registered charity"
+            rung = job["rungs"][tier]
+            accepted_items = payload.get("accepted_items", [])
+            if not isinstance(accepted_items, list) or not accepted_items or not all(isinstance(item, str) for item in accepted_items):
+                raise HTTPException(status_code=422, detail="Provide at least one accepted dish for a partial acceptance.")
+            offered_items = job.get("approved_items") or job.get("dishes", [])
+            if not set(accepted_items).issubset(set(offered_items)):
+                raise HTTPException(status_code=422, detail="Only confirmed offered dishes can be partially accepted.")
+            accepted_weight = payload.get("accepted_weight_kg")
+            if not isinstance(accepted_weight, (int, float)) or accepted_weight <= 0 or accepted_weight > job["estimated_weight_kg"]:
+                raise HTTPException(status_code=422, detail="Enter the estimated accepted weight for partial acceptance.")
+            declined_items = [item for item in offered_items if item not in accepted_items]
+            # Quantity gate: allocation cannot exceed confirmed_untouched_kg
+            confirmed_kg = job.get("confirmed_untouched_kg") or job["estimated_weight_kg"]
+            if float(accepted_weight) > confirmed_kg:
+                raise HTTPException(status_code=422, detail=f"Accepted weight ({accepted_weight} kg) exceeds confirmed untouched quantity ({confirmed_kg} kg).")
+            # Create an allocation record
+            alloc_id = f"ALLOC-{batch_id}-T{tier}-{uuid.uuid4().hex[:6].upper()}"
+            recipient_id = "recipient-food-bank" if tier == "1" else "recipient-charity-a"
+            alloc = {
+                "id": alloc_id,
+                "job_id": batch_id,
+                "recipient_id": recipient_id,
+                "recipient_name": recipient_name,
+                "items": [{"dish_id": item, "qty_kg": 0} for item in accepted_items],
+                "transport_mode": "partner_vehicle" if tier == "1" else "self_collect",
+                "logistics_provider": "Logistics partner (simulated)" if tier == "1" else None,
+                "eta_min": None,
+                "temp_controlled_confirmed": None,
+                "pickup_code": "",
+                "delivery_code": "",
+                "status": "OFFERED",
+                "total_qty_kg": float(accepted_weight),
+            }
+            save_allocation(alloc)
+            # Compute residual
+            existing_allocs = list_job_allocations(batch_id)
+            allocated_total = sum(a["total_qty_kg"] for a in existing_allocs)
+            residual_kg = round(max(0.0, confirmed_kg - allocated_total), 3)
+            residual_items = declined_items
+            job["residual_items"] = residual_items
+            job["compost_only"] = sorted(set(job.get("compost_only", []) + declined_items))
+            job["reconcile"]["per_dish_acceptance"].update({item: False for item in declined_items})
+            job["reconcile"]["per_dish_acceptance"].update({item: True for item in accepted_items})
+            rung["state"] = "accepted"
+            rung["attempts"].append({"recipient": recipient_name, "state": "partial"})
+            _append_job_event(job, "OFFER_PARTIALLY_ACCEPTED", command.actor, True, {
+                "recipient": recipient_name,
+                "accepted_items": accepted_items,
+                "accepted_weight_kg": float(accepted_weight),
+                "declined_items": declined_items,
+            })
+            _append_job_event(job, "ALLOCATION_CREATED", "agent", True, {
+                "allocation_id": alloc_id,
+                "recipient_name": recipient_name,
+                "items": accepted_items,
+                "total_qty_kg": float(accepted_weight),
+            })
+            _record_tool_call(
+                job,
+                "compute_residual",
+                {"confirmed_kg": confirmed_kg, "allocated_kg": allocated_total},
+                "Compute residual after partial acceptance to route remaining items.",
+            )
+            _append_job_event(job, "RESIDUAL_COMPUTED", "agent", False, {
+                "residual_kg": residual_kg,
+                "residual_items": residual_items,
+                "note": "Residual routed to compost (booking — not time-raced)",
+            })
+            # Residual goes to compost as a booking
+            if residual_kg > 0 and declined_items:
+                job["status"] = "ACCEPTED"
+                job["pickup_code"] = f"{secrets.randbelow(100_000_000):08d}"
+                job["delivery_pin"] = f"{secrets.randbelow(1_000_000):06d}"
+                job["pickup_code_attempts"] = 0
+                job["delivery_pin_attempts"] = 0
+                # Create compost allocation for residual
+                compost_alloc_id = f"ALLOC-{batch_id}-COMPOST-{uuid.uuid4().hex[:6].upper()}"
+                compost_alloc = {
+                    "id": compost_alloc_id,
+                    "job_id": batch_id,
+                    "recipient_id": "recipient-compost",
+                    "recipient_name": "Compost partner (simulated)",
+                    "items": [{"dish_id": item, "qty_kg": 0} for item in declined_items],
+                    "transport_mode": "partner_vehicle",
+                    "logistics_provider": "Compost partner (simulated)",
+                    "eta_min": None,
+                    "temp_controlled_confirmed": False,
+                    "pickup_code": "",
+                    "delivery_code": "",
+                    "status": "OFFERED",
+                    "total_qty_kg": residual_kg,
+                }
+                save_allocation(compost_alloc)
+                _ensure_compost_otp(job)
+                _record_tool_call(
+                    job,
+                    "request_compost_booking",
+                    {"reason": "residual items after partial acceptance", "weight_kg": residual_kg, "items": declined_items},
+                    "Residual items after partial acceptance — booked for compost (next available slot).",
+                    force_compost=True,
+                )
+                _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {
+                    "reason": "residual from partial acceptance",
+                    "items": declined_items,
+                    "weight_kg": residual_kg,
+                    "note": "Compost is a booking — not blocked by safe window",
+                })
+            else:
+                job["status"] = "ACCEPTED"
+                job["pickup_code"] = f"{secrets.randbelow(100_000_000):08d}"
+                job["delivery_pin"] = f"{secrets.randbelow(1_000_000):06d}"
+                job["pickup_code_attempts"] = 0
+                job["delivery_pin_attempts"] = 0
+            job["selected_recipient"] = recipient_name
+            _record_tool_call(
+                job,
+                "generate_handover_codes",
+                {"batch_id": batch_id},
+                "Generate demo pickup and delivery credentials after partial acceptance.",
+            )
+        elif event_type == "ALLOCATION_DELIVERED":
+            allocation_id = str(payload.get("allocation_id", "")).strip()
+            if not allocation_id:
+                raise HTTPException(status_code=422, detail="Provide the allocation_id to mark as delivered.")
+            alloc = get_allocation(allocation_id) if hasattr(__builtins__, 'get_allocation') else None  # will use import below
+            from app.domain.storage import get_allocation as _get_alloc
+            alloc = _get_alloc(allocation_id)
+            if alloc is None or alloc["job_id"] != batch_id:
+                raise HTTPException(status_code=404, detail="Allocation not found for this job.")
+            update_allocation_status(allocation_id, "DELIVERED")
+            _append_job_event(job, "ALLOCATION_DELIVERED", command.actor, True, {
+                "allocation_id": allocation_id,
+                "recipient_name": alloc.get("recipient_name", ""),
+            })
+            # Check if all human-consumption allocations are delivered
+            all_allocs = list_job_allocations(batch_id)
+            human_allocs = [a for a in all_allocs if a["recipient_id"] != "recipient-compost"]
+            compost_allocs = [a for a in all_allocs if a["recipient_id"] == "recipient-compost"]
+            all_human_done = all(a["status"] in {"DELIVERED", "FAILED", "CANCELLED"} for a in human_allocs)
+            all_compost_done = all(a["status"] in {"DELIVERED", "FAILED", "CANCELLED"} for a in compost_allocs)
+            if all_human_done and (not compost_allocs or all_compost_done):
+                job["status"] = "SEALED"
+                job["current_tier"] = 0
+                _append_job_event(job, "AUDIT_SEALED", "system", False, {"hash_chain_verified": True})
+                _record_tool_call(job, "seal_audit_record", {"batch_id": batch_id}, "All allocations delivered; seal the audit record.")
+        elif event_type == "ALLOCATION_FAILED":
+            allocation_id = str(payload.get("allocation_id", "")).strip()
+            reason = str(payload.get("reason", "")).strip() or "Unknown reason"
+            if not allocation_id:
+                raise HTTPException(status_code=422, detail="Provide the allocation_id to mark as failed.")
+            from app.domain.storage import get_allocation as _get_alloc2
+            alloc = _get_alloc2(allocation_id)
+            if alloc is None or alloc["job_id"] != batch_id:
+                raise HTTPException(status_code=404, detail="Allocation not found for this job.")
+            update_allocation_status(allocation_id, "FAILED")
+            _append_job_event(job, "ALLOCATION_FAILED", command.actor, True, {
+                "allocation_id": allocation_id,
+                "reason": reason,
+                "recipient_name": alloc.get("recipient_name", ""),
+            })
+            # Route failed allocation items to compost
+            failed_items = [i["dish_id"] for i in alloc.get("items", [])]
+            failed_kg = alloc.get("total_qty_kg", 0)
+            if failed_items and failed_kg > 0:
+                _ensure_compost_otp(job)
+                if job["status"] not in {"COMPOST_REQUESTED", "SEALED"}:
+                    job["status"] = "COMPOST_REQUESTED"
+                    job["rungs"]["3"]["state"] = "active"
+                _record_tool_call(
+                    job,
+                    "request_compost_booking",
+                    {"reason": f"allocation failed: {reason}", "weight_kg": failed_kg, "items": failed_items},
+                    "Failed allocation — route items to compost (next available slot).",
+                    force_compost=True,
+                )
+                _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {
+                    "reason": f"allocation failed: {reason}",
+                    "items": failed_items,
+                    "weight_kg": failed_kg,
+                })
         elif event_type == "HUMAN_TAKEOVER":
             if job["status"] in {"SEALED", "COMPOST_REQUESTED"}:
                 raise HTTPException(status_code=409, detail="This job is already complete or in fallback.")
@@ -1874,6 +2158,21 @@ def _make_audit_pdf(summary: dict[str, Any]) -> bytes:
         )
         lines.append(f"  {event['summary']}")
         lines.append(f"  sha256: {event['event_hash']}")
+    # Allocations section
+    allocs = list_job_allocations(summary["batch_id"])
+    if allocs:
+        lines.append("")
+        lines.append("ALLOCATIONS")
+        for alloc in allocs:
+            items_str = ", ".join(i["dish_id"] for i in alloc.get("items", [])) or "(all items)"
+            lines.append(
+                f"{alloc['id']} | {alloc.get('recipient_name', alloc['recipient_id'])} | "
+                f"{alloc.get('total_qty_kg', 0)} kg | {alloc['status']}"
+            )
+            lines.append(f"  Items: {items_str}")
+            lines.append(f"  Transport: {alloc.get('transport_mode', 'unknown')} | Provider: {alloc.get('logistics_provider') or 'N/A'}")
+            if alloc.get('eta_min') is not None:
+                lines.append(f"  ETA: {alloc['eta_min']} min | Temp-controlled: {alloc.get('temp_controlled_confirmed')}")
     wrapped_lines = [
         part
         for line in lines
@@ -1960,3 +2259,18 @@ def post_nema_style_record(request: NemaStyleRecord) -> dict[str, Any]:
 @app.get("/api/demo/events/{batch_id}")
 def get_demo_events(batch_id: str) -> list[dict[str, Any]]:
     return list_events(batch_id)
+
+
+@app.get("/api/recipients")
+def get_recipients() -> list[dict[str, Any]]:
+    """Return seed recipient data with ASSUMED badge flag."""
+    return [r.model_dump() for r in RECIPIENTS]
+
+
+@app.get("/api/jobs/{batch_id}/allocations")
+def get_job_allocations_endpoint(batch_id: str) -> list[dict[str, Any]]:
+    """Return all allocations for a job."""
+    job = get_job(batch_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Demo job not found.")
+    return list_job_allocations(batch_id)

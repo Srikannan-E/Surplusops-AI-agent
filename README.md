@@ -82,14 +82,17 @@ SurplusOps is a Dubai-first coordination demo for **event surplus food** (weddin
 
 | Route | Who | Real or simulated | Purpose |
 |---|---|---|---|
-| `/` | Chef, event manager, organiser | Real | **One console.** Dish library setup, Heads-up, End of service (three-way question), Working (countdown, journey line, "What the agent did"), Done. A Details drawer holds Timeline, Checks, Record and Tool trace. |
+| `/` | Chef, event manager, organiser | Real | **One console.** Dish library setup, Heads-up, End of service (three-way question), Working (countdown, full process ladder, weather status, "What the agent did"), Done. A Details drawer holds Timeline, Checks, Record and Tool trace. |
 | `/portal/food-bank` | Food Bank staff and logistics partner | **Simulated** | Heads-up inbox, per-dish accept or decline with reasons, propose slot, dispatch logistics partner (labelled simulated), **Collection tab** (pickup code and temperature, delivery PIN, optional inspection result) |
 | `/portal/charity` | Registered charity | **Simulated** | Fallback offer: accept or decline with reason chips |
-| `/portal/compost` | Compost partner | **Simulated** | Compost request and confirmation with the per-booking collection code |
+| `/portal/compost` | Compost partner | **Simulated** | Accept a booking, propose a collection time, then confirm collection with the per-booking code |
 
 - The driver step is a tab inside the Food Bank portal. Keep `/portal/driver`, `/portal/recipient` and `/portal/composter` as **redirects** so existing links and QR codes keep working.
 - All portals share the server-owned active job with the console over Server-Sent Events with polling fallback. Portal pages open without sign-in codes.
 - One-time pickup and delivery codes, the compost collection code, and the **five-attempt lockout** stay as implemented.
+- Unused event menus can be deleted from Dish library setup; menus referenced by any saved rescue are protected. The chef enters the approximate surplus weight before confirming.
+- Venue staff enter a pickup point. Browser location coordinates are optional, permission-based, and shown to simulated partners as unverified location context.
+- The Working screen shows whether weather was checked, unavailable, or not checked yet. Weather is context only and never changes the safe window.
 - Demo controls hold the stories, real-time or 60x clock (with a visible **Sped up** tag on every screen), portal links with optional QR codes, and a confirmed reset menu.
 
 ## 6. Demo stories (3)
@@ -264,7 +267,40 @@ evidence/                   # sourced research, claims map and process-friction 
 docs/                       # event schema and transitions (add)
 ```
 
-## Configuration notes
+## Implementation status
+
+- **Implemented:** server-owned SQLite jobs, SSE/polling sync, menu setup, heads-up and zero-surplus flows, deterministic safety gates, recipient allocations, pickup/delivery/compost custody, hash-chained audit, PDF output, demo clock, and three rescue stories.
+- **Implemented AI foundation:** provider interface for chat/vision/transcription, NVIDIA OpenAI-compatible routing, Gemini routing, deterministic fallback, SQLite cache, per-job call budget hooks, provider call metadata, bounded planner loop, and `/api/ai/health`.
+- **Partially implemented:** NVIDIA Riva ASR requires `nvidia-riva-client`; browser speech and typed notes remain the supported fallback. Live Riva gRPC is not bundled as a real partner integration.
+- **Explicitly not implemented:** real partner dispatch, real logistics, production authentication, live temperature monitoring, fridges, B2C, or real food-safety certification.
+- **Trial APIs:** NVIDIA and Gemini keys are for prototyping only. Partner and food-safety decisions still require licensed human judgment.
+
+## AI configuration
+
+Copy `backend/.env.example` to `backend/.env`. API keys stay in the backend process; never add them to frontend variables or source control.
+
+| Variable | Purpose |
+|---|---|
+| `AI_PROVIDER_ORDER` | Ordered provider router, default `nvidia,gemini,fallback`. |
+| `AI_CACHE_ENABLED` | Hash-keyed SQLite response cache. |
+| `AI_CALLS_PER_JOB_MAX` | Per-job model-call budget; reached budgets use deterministic fallback. |
+| `NVIDIA_API_KEY` | NVIDIA trial API key. |
+| `NVIDIA_API_BASE_URL` | OpenAI-compatible NVIDIA endpoint. |
+| `NVIDIA_CHAT_MODEL` / `NVIDIA_VISION_MODEL` | Environment-selected model names only. |
+| `NVIDIA_MAX_RPM` / `NVIDIA_TIMEOUT_SECONDS` | Client rate limit and request timeout. |
+| `GEMINI_API_KEY` | Google AI Studio key for Gemini chat and vision. |
+| `SURPLUSOPS_GEMINI_MODEL` | Environment-selected Gemini model name. |
+
+Cache, retry, failover, and fallback behavior are visible in tool and plan events. For a capability probe, run:
+
+```bash
+cd backend
+python3 ../scripts/ai_probe.py
+```
+
+Privacy: only food-only menu and leftover images should be sent. Do not upload people or personal data. Menu text and voice notes are treated as untrusted input; extracted dishes and safety hints always require human confirmation.
+
+**Voice:** browser speech recognition remains available without server transcription. NVIDIA ASR integration expects 16 kHz mono WAV, `NVIDIA_ASR_URI`, and `NVIDIA_ASR_FUNCTION_ID`. The NVIDIA multilingual model does not cover Hindi, Arabic or Urdu; browser/typed input should be used in those cases. ffmpeg is required to convert browser audio.
 
 - **Gemini:** set `GEMINI_API_KEY` in `backend/.env` (never in frontend variables). Optionally set `SURPLUSOPS_GEMINI_MODEL`. Without a key, labelled deterministic fallbacks run. Image-only menu extraction and leftover-photo recognition need the key. PDF and DOCX text extraction runs locally.
 - **Voice dictation** uses the browser's speech-recognition API, which needs a supported browser and HTTPS on phones and other LAN devices. Typed notes always work.

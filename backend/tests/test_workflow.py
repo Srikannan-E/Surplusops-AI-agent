@@ -1,11 +1,13 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from app.domain import storage
 from app.domain.models import RescueRunRequest
 from app.agent_tools import PolicyBlocked, execute_tool, policy_gate
+from app.ai.router import ai_router
 from app.graph.workflow import run_rescue
 from app.main import _seed_demo_event, app
 from fastapi.testclient import TestClient
@@ -17,9 +19,12 @@ class RescueWorkflowTests(unittest.TestCase):
         cls.temp_dir = tempfile.TemporaryDirectory()
         storage.DB_PATH = Path(cls.temp_dir.name) / "test.sqlite3"
         storage.initialize_storage()
+        cls.original_provider_order = ai_router.order
+        ai_router.order = ["fallback"]
 
     @classmethod
     def tearDownClass(cls):
+        ai_router.order = cls.original_provider_order
         cls.temp_dir.cleanup()
 
     def setUp(self):
@@ -44,6 +49,19 @@ class RescueWorkflowTests(unittest.TestCase):
             if details.status_code == 200:
                 command_payload["pin"] = details.json()["delivery_pin"]
         if command_type == "COMPOST_CONFIRMED":
+            current = self.client.get(f"/api/jobs/{batch_id}").json()
+            if current.get("compost_booking_status") != "accepted":
+                self.job_command(batch_id, f"{key}-accept", "COMPOST_ACCEPTED", "composter")
+                current = self.client.get(f"/api/jobs/{batch_id}").json()
+            if not current.get("compost_scheduled_at"):
+                scheduled_at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+                self.job_command(
+                    batch_id,
+                    f"{key}-schedule",
+                    "COMPOST_SCHEDULED",
+                    "composter",
+                    {"scheduled_at": scheduled_at},
+                )
             details = self.client.get(f"/api/jobs/{batch_id}/compost-credentials")
             if details.status_code == 200:
                 command_payload["verification_code"] = details.json()["verification_code"]
@@ -419,12 +437,19 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_weather_tool_does_not_invent_a_reading_when_service_is_unavailable(self):
         with patch("app.agent_tools._request_json", side_effect=OSError("network unavailable")):
-            result = execute_tool("get_weather", {}, {})
+            result = execute_tool("get_weather", {"latitude": 25.2, "longitude": 55.27}, {})
 
         self.assertFalse(result["available"])
         self.assertNotIn("temperature_c", result)
         self.assertEqual(result["source"], "Open-Meteo")
         self.assertIn("No weather value was assumed", result["message"])
+
+    def test_weather_tool_does_not_assume_default_coordinates(self):
+        result = execute_tool("get_weather", {}, {})
+
+        self.assertFalse(result["available"])
+        self.assertNotIn("temperature_c", result)
+        self.assertIn("coordinates were not provided", result["message"])
 
     def test_local_network_origin_is_allowed_for_multi_device_demo(self):
         response = self.client.options(
@@ -437,6 +462,19 @@ class RescueWorkflowTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["access-control-allow-origin"], "http://192.168.1.25:5173")
+
+    def test_delete_preflight_is_allowed_from_frontend_origin(self):
+        response = self.client.options(
+            "/api/events/event-delete-test",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "DELETE",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("DELETE", response.headers["access-control-allow-methods"])
 
     def test_agent_policy_blocks_unsafe_routes(self):
         with self.assertRaises(PolicyBlocked):
@@ -508,6 +546,9 @@ class RescueWorkflowTests(unittest.TestCase):
             "name": "Test dinner",
             "type": "Dinner",
             "venue": "Test venue",
+            "pickup_location": "North loading bay",
+            "location_latitude": 25.2048,
+            "location_longitude": 55.2708,
             "start": "2026-11-16T18:00:00+04:00",
             "end": "2026-11-16T22:00:00+04:00",
             "guest_count": 40,
@@ -523,6 +564,137 @@ class RescueWorkflowTests(unittest.TestCase):
         created = self.client.post("/api/events", json=payload)
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["id"], payload["id"])
+        selected = self.client.post(f"/api/events/{payload['id']}/select")
+        self.assertEqual(selected.status_code, 200)
+        self.assertEqual(selected.json()["pickup_location"], "North loading bay")
+        self.assertEqual(selected.json()["pickup_location_coordinates"], {"latitude": 25.2048, "longitude": 55.2708})
+
+    def test_event_menu_can_be_deleted_only_when_unused(self):
+        event = {
+            "id": "event-delete-test",
+            "name": "Deletion test dinner",
+            "type": "Dinner",
+            "venue": "Test venue",
+            "start": "2026-11-16T18:00:00+04:00",
+            "end": "2026-11-16T22:00:00+04:00",
+            "guest_count": 40,
+            "contact": "Test contact",
+            "status": "planned",
+            "menu_items": [{"id": "test-dish", "name": "Rice", "confirmed": True}],
+        }
+        deletable = event
+        self.assertEqual(self.client.post("/api/events", json=deletable).status_code, 201)
+        deleted = self.client.delete(f"/api/events/{event['id']}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertTrue(deleted.json()["deleted"])
+        self.assertNotIn(event["id"], {item["id"] for item in self.client.get("/api/events").json()})
+
+        protected = {**event, "id": "event-in-use-test"}
+        self.assertEqual(self.client.post("/api/events", json=protected).status_code, 201)
+        self.assertEqual(self.client.post("/api/events/event-in-use-test/select").status_code, 200)
+        deleted_active_draft = self.client.delete("/api/events/event-in-use-test")
+        self.assertEqual(deleted_active_draft.status_code, 200)
+        self.assertEqual(self.client.get("/api/jobs/active").json()["event_id"], "")
+
+    def test_event_can_be_edited_with_location_and_contact(self):
+        event = {
+            "id": "event-edit-test",
+            "name": "Edit test dinner",
+            "type": "Dinner",
+            "venue": "Old venue",
+            "pickup_location": "Old loading bay",
+            "start": "2026-11-16T18:00:00+04:00",
+            "end": "2026-11-16T22:00:00+04:00",
+            "guest_count": 40,
+            "contact": "Old PIC",
+            "status": "planned",
+            "menu_items": [],
+        }
+        self.assertEqual(self.client.post("/api/events", json=event).status_code, 201)
+        self.assertEqual(self.client.post("/api/events/event-edit-test/select").status_code, 200)
+        edited = {
+            **event,
+            "venue": "New venue",
+            "pickup_location": "North loading bay",
+            "location_latitude": 25.2048,
+            "location_longitude": 55.2708,
+            "contact": "Updated PIC · +971 50 000 0000",
+        }
+        response = self.client.put("/api/events/event-edit-test", json=edited)
+        self.assertEqual(response.status_code, 200)
+        active = self.client.get("/api/jobs/active").json()
+        self.assertEqual(active["pickup_location"], "North loading bay")
+        self.assertEqual(active["contact"], edited["contact"])
+
+    def test_quick_rescue_uses_entered_details_without_event_menu(self):
+        job = self.client.get("/api/jobs/active").json()
+        response = self.job_command(
+            job["batch_id"],
+            "quick-rescue-no-menu-01",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "quick_rescue": True,
+                "dishes": ["Cooked rice", "Fresh salad"],
+                "photo_name": "quick-rescue-no-menu",
+                "untouched_confirmed": True,
+                "handling_history_confirmed": True,
+                "estimated_weight_kg": 7.5,
+                "event_name": "Small community gathering",
+                "venue_name": "Community hall",
+                "contact": "Event organiser · +971 50 000 0000",
+                "pickup_location": "Community hall service entrance",
+                "pickup_location_coordinates": {"latitude": 25.2048, "longitude": 55.2708},
+                "food_description": "Untouched trays of cooked rice and fresh salad.",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["event_id"], "")
+        self.assertEqual(response.json()["venue_name"], "Community hall")
+        self.assertEqual(response.json()["contact"], "Event organiser · +971 50 000 0000")
+        self.assertEqual(response.json()["food_summary"], "Untouched trays of cooked rice and fresh salad.")
+        self.assertEqual(response.json()["status"], "OFFERING")
+
+    def test_compost_partner_accepts_and_schedules_before_collection_code(self):
+        job = self.client.get("/api/jobs/active").json()
+        batch_id = job["batch_id"]
+        intake = self.job_command(
+            batch_id,
+            "compost-schedule-intake",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Uncertain tray"],
+                "photo_name": "uncertain.jpg",
+                "untouched_confirmed": False,
+                "handling_history_confirmed": False,
+                "estimated_weight_kg": 2.5,
+            },
+        )
+        self.assertEqual(intake.json()["status"], "COMPOST_REQUESTED")
+
+        scheduled_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        not_accepted = self.job_command(
+            batch_id,
+            "compost-schedule-before-accept",
+            "COMPOST_SCHEDULED",
+            "composter",
+            {"scheduled_at": scheduled_at},
+        )
+        self.assertEqual(not_accepted.status_code, 409)
+
+        accepted = self.job_command(batch_id, "compost-accept-01", "COMPOST_ACCEPTED", "composter")
+        self.assertEqual(accepted.json()["compost_booking_status"], "accepted")
+        scheduled = self.job_command(
+            batch_id,
+            "compost-schedule-01",
+            "COMPOST_SCHEDULED",
+            "composter",
+            {"scheduled_at": scheduled_at},
+        )
+        self.assertEqual(scheduled.json()["compost_scheduled_at"], scheduled_at)
+        collected = self.job_command(batch_id, "compost-collect-01", "COMPOST_CONFIRMED", "composter")
+        self.assertEqual(collected.json()["status"], "SEALED")
 
     def test_hash_chain_verifies_and_detects_event_changes(self):
         run_rescue(self.make_request(batch_id="TEST-HASH-001"))
@@ -796,6 +968,24 @@ class RescueWorkflowTests(unittest.TestCase):
         accepted = self.job_command(batch_id, "recipient-accept-01", "OFFER_ACCEPTED", "recipient")
         self.assertEqual(accepted.json()["status"], "ACCEPTED")
         self.assertEqual(accepted.json()["selected_recipient"], "uae-food-bank")
+        accepted_tracking = {item["service"]: item for item in accepted.json()["external_tracking"]}
+        self.assertEqual(accepted_tracking["food-bank"]["status"], "accepted")
+        self.assertEqual(accepted_tracking["food-bank"]["pickup_location"], accepted.json()["pickup_location"])
+        self.assertIn("UAE Food Bank", accepted_tracking["food-bank"]["destination_location"])
+        self.assertTrue(accepted_tracking["food-bank"]["estimated_pickup_at"])
+        bank_requests = self.client.get("/api/services/uae-food-bank/requests").json()
+        accepted_offer = next(record for record in bank_requests if record["payload"]["batch_id"] == batch_id)
+        self.assertEqual(
+            accepted_offer["payload"]["estimated_pickup_at"],
+            accepted.json()["estimated_pickup_at"],
+        )
+        sent_offer = next(event for event in accepted.json()["events"] if event["type"] == "OFFER_SENT")
+        self.assertEqual(
+            sent_offer["payload"]["estimated_pickup_at"],
+            accepted.json()["estimated_pickup_at"],
+        )
+        pickup_code = self.client.get(f"/api/jobs/{batch_id}/handover-credentials").json()["pickup_code"]
+        self.assertEqual(len(pickup_code), 8)
         delivery_pin = self.client.get(
             f"/api/jobs/{batch_id}/handover-credentials",
         ).json()["delivery_pin"]
@@ -808,6 +998,8 @@ class RescueWorkflowTests(unittest.TestCase):
             {"temperature_c": 4.2},
         )
         self.assertEqual(pickup.json()["status"], "PICKED_UP")
+        picked_tracking = {item["service"]: item for item in pickup.json()["external_tracking"]}
+        self.assertEqual(picked_tracking["logistics"]["status"], "in-transit")
         delivery = self.job_command(
             batch_id,
             "driver-delivery-01",
@@ -817,6 +1009,9 @@ class RescueWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(delivery.json()["status"], "SEALED")
         self.assertTrue(delivery.json()["audit"]["hash_chain_verified"])
+        delivered_tracking = {item["service"]: item for item in delivery.json()["external_tracking"]}
+        self.assertEqual(delivered_tracking["food-bank"]["status"], "delivered")
+        self.assertEqual(delivered_tracking["logistics"]["status"], "delivered")
 
     def test_decline_then_recover_preset_routes_to_next_recipient(self):
         job = self.client.get("/api/jobs/active").json()
@@ -879,12 +1074,27 @@ class RescueWorkflowTests(unittest.TestCase):
         expired_job = storage.get_job(batch_id)
         expired_job["remaining_safe_seconds"] = 0
         expired_job["clock_anchor"] = "2026-11-16T08:00:00+00:00"
+        logistics_tracking = next(
+            item for item in expired_job["external_tracking"]
+            if item["service"] == "logistics"
+        )
+        logistics_tracking["status"] = "in-transit"
         storage.save_job(batch_id, expired_job)
 
         updated = self.client.get(f"/api/jobs/{batch_id}").json()
         self.assertEqual(updated["status"], "COMPOST_REQUESTED")
         self.assertTrue(updated["cancelled"])
         self.assertTrue(any(event["type"] == "WINDOW_EXPIRED" for event in updated["events"]))
+        self.assertEqual(
+            {item["service"]: item["status"] for item in updated["external_tracking"]}["logistics"],
+            "cancelled",
+        )
+        self.assertTrue(any(event["type"] == "RESCUE_PLAN_CANCELLED" for event in updated["events"]))
+        for service in ("uae-food-bank", "registered-charity", "collecteroo"):
+            self.assertTrue(any(
+                record["status"] == "SIMULATED_CANCELLED" and record["payload"]["batch_id"] == batch_id
+                for record in self.client.get(f"/api/services/{service}/requests").json()
+            ))
         pickup = self.job_command(
             batch_id,
             "pickup-expiry-key",
@@ -916,8 +1126,23 @@ class RescueWorkflowTests(unittest.TestCase):
 
         response = self.job_command(batch_id, "short-window-accept", "OFFER_ACCEPTED", "recipient")
         self.assertEqual(response.json()["status"], "COMPOST_REQUESTED")
-        self.assertFalse(any(event["type"] == "OFFER_ACCEPTED" for event in response.json()["events"]))
-        self.assertEqual(storage.list_records("uae-food-bank"), [])
+        accepted = next(event for event in response.json()["events"] if event["type"] == "OFFER_ACCEPTED")
+        self.assertTrue(accepted["payload"]["agent_rejected"])
+        self.assertIn("Safe window", accepted["payload"]["reason"])
+        cancellation = next(event for event in response.json()["events"] if event["type"] == "RESCUE_PLAN_CANCELLED")
+        self.assertIn("Food Bank accepted", cancellation["payload"]["message"])
+        self.assertEqual(
+            set(cancellation["payload"]["notified_services"]),
+            {"uae-food-bank", "registered-charity"},
+        )
+        self.assertTrue(any(
+            record["status"] == "SIMULATED_CANCELLED"
+            for record in storage.list_records("uae-food-bank")
+        ))
+        self.assertTrue(any(
+            record["status"] == "SIMULATED_CANCELLED"
+            for record in storage.list_records("registered-charity")
+        ))
 
     def test_live_job_without_untouched_confirmation_routes_directly_to_compost(self):
         job = self.client.get("/api/jobs/active").json()
@@ -966,9 +1191,12 @@ class AllocationTests(unittest.TestCase):
         cls.temp_dir = tempfile.TemporaryDirectory()
         storage.DB_PATH = Path(cls.temp_dir.name) / "alloc_test.sqlite3"
         storage.initialize_storage()
+        cls.original_provider_order = ai_router.order
+        ai_router.order = ["fallback"]
 
     @classmethod
     def tearDownClass(cls):
+        ai_router.order = cls.original_provider_order
         cls.temp_dir.cleanup()
 
     def setUp(self):

@@ -12,11 +12,17 @@ import mimetypes
 import secrets
 import zipfile
 from io import BytesIO
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from xml.etree import ElementTree
 
-from fastapi import FastAPI, HTTPException, Request
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 from starlette.responses import Response, StreamingResponse
@@ -46,6 +52,7 @@ from app.domain.storage import (
     list_all_records,
     get_active_job,
     get_food_event,
+    delete_food_event,
     get_command_result,
     get_job,
     list_events,
@@ -71,7 +78,10 @@ from app.agent_tools import (
     propose_tool_call,
 )
 from app.graph.workflow import run_rescue, safety_gate
+from app.ai.agent_loop import run_agent_loop
 from app.integrations.simulated.adapters import book_reloop_fallback, create_portal_request
+
+from app.ai.router import ai_router
 
 app = FastAPI(
     title="SurplusOps Simulation API",
@@ -89,7 +99,7 @@ app.add_middleware(
         r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):5173$"
     ),
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*", "Authorization"],
 )
 
@@ -139,15 +149,72 @@ CONFIG = {
 }
 
 
+_demo_scheduler_task: asyncio.Task | None = None
+
+
+async def _demo_clock_scheduler() -> None:
+    while True:
+        await asyncio.sleep(0.5)
+        try:
+            with _job_command_lock:
+                active = get_active_job()
+                if active is not None and active.get("status") in {"CONFIRMED", "OFFERING", "ACCEPTED", "PICKED_UP"}:
+                    updated = _job_view(active)
+                    save_job(updated["batch_id"], {
+                        key: value for key, value in updated.items()
+                        if key not in {"audit", "events", "server_time", "allocations", "delivery_pin", "pickup_code"}
+                    })
+        except Exception:
+            # The scheduler is a background observer; command handlers remain authoritative.
+            continue
+
+
 @app.on_event("startup")
 def startup() -> None:
+    global _demo_scheduler_task
     initialize_storage()
     _seed_demo_event()
+    _demo_scheduler_task = asyncio.create_task(_demo_clock_scheduler())
+
+
+@app.on_event("shutdown")
+async def shutdown() -> None:
+    global _demo_scheduler_task
+    if _demo_scheduler_task is not None:
+        _demo_scheduler_task.cancel()
+        try:
+            await _demo_scheduler_task
+        except asyncio.CancelledError:
+            pass
+        _demo_scheduler_task = None
 
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "mode": "SIMULATED"}
+
+
+@app.get("/api/ai/health")
+def ai_health() -> dict[str, Any]:
+    return ai_router.health()
+
+
+@app.post("/api/ai/transcribe")
+async def transcribe_audio(
+    audio: UploadFile = File(...),
+    language: str = "en",
+) -> dict[str, Any]:
+    data = await audio.read()
+    if not data:
+        raise HTTPException(status_code=422, detail="Audio file is empty.")
+    result = ai_router.transcribe(data, language=language)
+    content = result.content if isinstance(result.content, dict) else {"text": str(result.content)}
+    return {
+        **content,
+        "provider": result.provider,
+        "model": result.model,
+        "latency_ms": result.latency_ms,
+    }
 
 
 @app.get("/api/jobs/{batch_id}/handover-credentials")
@@ -232,32 +299,31 @@ def extract_event_menu(request: MenuExtractRequest) -> dict[str, Any]:
         for item in items
         if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
     ]
-    job = get_active_job()
-    if job is None or job.get("status") == "DRAFT":
-        job = _ensure_active_job()
-        usage = model_info.get("token_usage", {})
-        job_usage = job.setdefault("token_usage", {"prompt_tokens": 0, "output_tokens": 0, "calls": 0})
-        job_usage["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
-        job_usage["output_tokens"] += int(usage.get("output_tokens", 0))
-        if not model_info.get("fallback"):
-            job_usage["calls"] += 1
-        _append_job_event(job, "TOOL_CALL", "agent", False, {
-            "name": "parse_menu",
-            "inputs": {"filename": request.filename, "content_type": content_type},
-            "outputs": {"item_names": [item["name"] for item in menu_items]},
-            "duration_ms": max(0, int((datetime.now(timezone.utc) - started).total_seconds() * 1000)),
-            "simulated": False,
-            "rationale": "Extract draft menu items; dietary declarations still require venue confirmation.",
-            "fallback": model_info.get("fallback", False),
-        })
-        save_job(job["batch_id"], job)
+    with _job_command_lock:
+        job = get_active_job()
+        if job is None or job.get("status") == "DRAFT":
+            job = _ensure_active_job()
+            usage = model_info.get("token_usage", {})
+            job_usage = job.setdefault("token_usage", {"prompt_tokens": 0, "output_tokens": 0, "calls": 0})
+            job_usage["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
+            job_usage["output_tokens"] += int(usage.get("output_tokens", 0))
+            if not model_info.get("fallback"):
+                job_usage["calls"] += 1
+            _append_job_event(job, "TOOL_CALL", "agent", False, {
+                "name": "parse_menu",
+                "inputs": {"filename": request.filename, "content_type": content_type},
+                "outputs": {"item_names": [item["name"] for item in menu_items]},
+                "duration_ms": max(0, int((datetime.now(timezone.utc) - started).total_seconds() * 1000)),
+                "simulated": False,
+                "rationale": "Extract draft menu items; dietary declarations still require venue confirmation.",
+                "fallback": model_info.get("fallback", False),
+            })
+            save_job(job["batch_id"], job)
     return {"items": menu_items, "model": model_info}
 
 
 @app.post("/api/events", status_code=201)
 def create_food_event(event: FoodEvent) -> dict[str, Any]:
-    if not event.menu_items:
-        raise HTTPException(status_code=422, detail="Add at least one menu item to the event.")
     if any(not item.confirmed for item in event.menu_items):
         raise HTTPException(status_code=422, detail="Confirm every menu item and its venue-declared dietary details.")
     if get_food_event(event.id) is not None:
@@ -265,6 +331,61 @@ def create_food_event(event: FoodEvent) -> dict[str, Any]:
     result = event.model_dump()
     save_food_event(event.id, result)
     return result
+
+
+@app.put("/api/events/{event_id}")
+def update_food_event(event_id: str, event: FoodEvent) -> dict[str, Any]:
+    if event.id != event_id:
+        raise HTTPException(status_code=422, detail="Event id cannot be changed.")
+    if any(not item.confirmed for item in event.menu_items):
+        raise HTTPException(status_code=422, detail="Confirm every menu item and its venue-declared dietary details.")
+    with _job_command_lock:
+        if get_food_event(event_id) is None:
+            raise HTTPException(status_code=404, detail="Event not found.")
+        active = get_active_job()
+        if active and active.get("event_id") == event_id and active.get("status") != "DRAFT":
+            raise HTTPException(status_code=409, detail="This event is attached to an active rescue and cannot be edited.")
+        result = event.model_dump()
+        save_food_event(event_id, result)
+        if active and active.get("event_id") == event_id:
+            active.update({
+                "event_name": result["name"],
+                "venue_name": result["venue"],
+                "contact": result["contact"],
+                "pickup_location": result.get("pickup_location") or result["venue"],
+                "pickup_location_coordinates": (
+                    {"latitude": result["location_latitude"], "longitude": result["location_longitude"]}
+                    if result.get("location_latitude") is not None and result.get("location_longitude") is not None
+                    else None
+                ),
+                "dishes": [item["name"] for item in result["menu_items"]],
+            })
+            save_job(active["batch_id"], active)
+        return result
+
+
+@app.delete("/api/events/{event_id}")
+def remove_food_event(event_id: str) -> dict[str, Any]:
+    with _job_command_lock:
+        if get_food_event(event_id) is None:
+            raise HTTPException(status_code=404, detail="Event not found.")
+        active = get_active_job()
+        if active and active.get("event_id") == event_id:
+            if active.get("status") != "DRAFT":
+                raise HTTPException(status_code=409, detail="This event is attached to an active rescue and cannot be deleted.")
+            active["event_id"] = ""
+            active["event_name"] = "Event menu"
+            active["venue_name"] = "Venue details to confirm"
+            active["pickup_location"] = "Venue details to confirm"
+            active["pickup_location_coordinates"] = None
+            active["contact"] = ""
+            save_job(active["batch_id"], active)
+        if not delete_food_event(event_id):
+            raise HTTPException(
+                status_code=409,
+                detail="This menu is currently in use and cannot be deleted.",
+            )
+        return {"deleted": True, "event_id": event_id}
 
 
 @app.post("/api/events/{event_id}/select")
@@ -280,7 +401,13 @@ def select_food_event(event_id: str) -> dict[str, Any]:
             "event_id": event_id,
             "event_name": event["name"],
             "venue_name": event["venue"],
-            "pickup_location": event["venue"],
+            "contact": event.get("contact", ""),
+            "pickup_location": event.get("pickup_location") or event["venue"],
+            "pickup_location_coordinates": (
+                {"latitude": event["location_latitude"], "longitude": event["location_longitude"]}
+                if event.get("location_latitude") is not None and event.get("location_longitude") is not None
+                else None
+            ),
             "dishes": [item["name"] for item in event["menu_items"]],
             "allergens": sorted({allergen for item in event["menu_items"] for allergen in item["allergens"]}),
             "halal_status": "declared by venue; unverified",
@@ -311,95 +438,101 @@ def analyze_event_leftovers(event_id: str, request: EventAnalyzeRequest) -> dict
     )
     menu_names = [item["name"] for item in event["menu_items"]]
     allowed_names = set(menu_names)
+    if analysis.get("people_detected") is True:
+        raise HTTPException(status_code=422, detail="People were detected in the photo. Submit a food-only photo.")
     new_observations = [
         {**item, "menu_item": item.get("menu_item", "")}
         for item in analysis.get("observations", [])
         if item.get("menu_item") in allowed_names
     ]
-    observations_by_name = {
-        item["menu_item"]: item
-        for item in active_job.get("observations", [])
-        if item.get("menu_item") in allowed_names
-    }
-    for item in new_observations:
-        previous = observations_by_name.get(item["menu_item"])
-        if previous is None:
-            observations_by_name[item["menu_item"]] = item
-        else:
-            observations_by_name[item["menu_item"]] = {
-                **previous,
-                "detected": previous.get("detected") is True or item.get("detected") is True,
-                "tray_count_min": max(previous.get("tray_count_min", 0), item.get("tray_count_min", 0)),
-                "tray_count_max": max(previous.get("tray_count_max", 0), item.get("tray_count_max", 0)),
-                "confidence": max(previous.get("confidence", 0), item.get("confidence", 0)),
-                "notes": "; ".join(dict.fromkeys(filter(None, [previous.get("notes", ""), item.get("notes", "")]))),
-            }
-    observations = list(observations_by_name.values())
-    matched = {item["menu_item"] for item in observations if item.get("detected") is True}
-    unmatched = list(dict.fromkeys(
-        list(active_job.get("unmatched", []))
-        + [str(name) for name in analysis.get("unmatched", []) if name not in allowed_names]
-    ))
-    not_seen = list(dict.fromkeys(
-        [name for name in menu_names if name not in matched]
-        + [str(name) for name in analysis.get("menu_items_not_seen", []) if name in allowed_names]
-    ))
-    detected_names = list(matched)
-    safely_approved = detected_names if request.served_status == "untouched" else []
-    compost_only = [] if request.served_status == "untouched" else menu_names
-    existing_photos = active_job.get("photos", [])
-    if not any(item.get("name") == request.photo_name for item in existing_photos):
-        existing_photos = [*existing_photos, {"name": request.photo_name, "content_type": content_type}]
-    active_job.update({
-        "photos": existing_photos,
-        "observations": observations,
-        "unmatched": unmatched,
-        "approved_items": safely_approved,
-        "compost_only": compost_only,
-        "analysis_model": model_info,
-    })
-    usage = model_info.get("token_usage", {})
-    job_usage = active_job.setdefault("token_usage", {"prompt_tokens": 0, "output_tokens": 0, "calls": 0})
-    job_usage["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
-    job_usage["output_tokens"] += int(usage.get("output_tokens", 0))
-    if not model_info.get("fallback"):
-        job_usage["calls"] += 1
-    _append_job_event(active_job, "TOOL_CALL", "agent", False, {
-        "name": "analyze_leftover_photo",
-        "inputs": {
+    with _job_command_lock:
+        active_job = get_active_job()
+        if active_job is None or active_job.get("status") != "DRAFT" or active_job.get("event_id") != event_id:
+            raise HTTPException(status_code=409, detail="The active event changed while photos were being analyzed.")
+        observations_by_name = {
+            item["menu_item"]: item
+            for item in active_job.get("observations", [])
+            if item.get("menu_item") in allowed_names
+        }
+        for item in new_observations:
+            previous = observations_by_name.get(item["menu_item"])
+            if previous is None:
+                observations_by_name[item["menu_item"]] = item
+            else:
+                observations_by_name[item["menu_item"]] = {
+                    **previous,
+                    "detected": previous.get("detected") is True or item.get("detected") is True,
+                    "tray_count_min": max(previous.get("tray_count_min", 0), item.get("tray_count_min", 0)),
+                    "tray_count_max": max(previous.get("tray_count_max", 0), item.get("tray_count_max", 0)),
+                    "confidence": max(previous.get("confidence", 0), item.get("confidence", 0)),
+                    "notes": "; ".join(dict.fromkeys(filter(None, [previous.get("notes", ""), item.get("notes", "")]))),
+                }
+        observations = list(observations_by_name.values())
+        matched = {item["menu_item"] for item in observations if item.get("detected") is True}
+        unmatched = list(dict.fromkeys(
+            list(active_job.get("unmatched", []))
+            + [str(name) for name in analysis.get("unmatched", []) if name not in allowed_names]
+        ))
+        not_seen = list(dict.fromkeys(
+            [name for name in menu_names if name not in matched]
+            + [str(name) for name in analysis.get("menu_items_not_seen", []) if name in allowed_names]
+        ))
+        detected_names = list(matched)
+        safely_approved = detected_names if request.served_status == "untouched" else []
+        compost_only = [] if request.served_status == "untouched" else menu_names
+        existing_photos = active_job.get("photos", [])
+        if not any(item.get("name") == request.photo_name for item in existing_photos):
+            existing_photos = [*existing_photos, {"name": request.photo_name, "content_type": content_type}]
+        active_job.update({
+            "photos": existing_photos,
+            "observations": observations,
+            "unmatched": unmatched,
+            "approved_items": safely_approved,
+            "compost_only": compost_only,
+            "analysis_model": model_info,
+        })
+        usage = model_info.get("token_usage", {})
+        job_usage = active_job.setdefault("token_usage", {"prompt_tokens": 0, "output_tokens": 0, "calls": 0})
+        job_usage["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
+        job_usage["output_tokens"] += int(usage.get("output_tokens", 0))
+        if not model_info.get("fallback"):
+            job_usage["calls"] += 1
+        _append_job_event(active_job, "TOOL_CALL", "agent", False, {
+            "name": "analyze_leftover_photo",
+            "inputs": {
+                "event_id": event_id,
+                "photo_name": request.photo_name,
+                "menu_names": menu_names,
+                "voice_note": request.voice_note,
+            },
+            "outputs": {
+                "observations": observations,
+                "unmatched": unmatched,
+                "menu_items_not_seen": not_seen,
+            },
+            "duration_ms": max(0, int((datetime.now(timezone.utc) - started).total_seconds() * 1000)),
+            "simulated": False,
+            "rationale": "Compare the photo against only the selected event menu; results are proposals.",
+        })
+        _append_job_event(active_job, "PHOTO_ANALYZED", "agent", False, {
             "event_id": event_id,
             "photo_name": request.photo_name,
-            "menu_names": menu_names,
             "voice_note": request.voice_note,
-        },
-        "outputs": {
             "observations": observations,
             "unmatched": unmatched,
             "menu_items_not_seen": not_seen,
-        },
-        "duration_ms": max(0, int((datetime.now(timezone.utc) - started).total_seconds() * 1000)),
-        "simulated": False,
-        "rationale": "Compare the photo against only the selected event menu; results are proposals.",
-    })
-    _append_job_event(active_job, "PHOTO_ANALYZED", "agent", False, {
-        "event_id": event_id,
-        "photo_name": request.photo_name,
-        "voice_note": request.voice_note,
-        "observations": observations,
-        "unmatched": unmatched,
-        "menu_items_not_seen": not_seen,
-        "served_status": request.served_status,
-        "approved_items": safely_approved,
-        "compost_only": compost_only,
-        "fallback": model_info["fallback"],
-    })
-    if model_info.get("fallback"):
-        _append_job_event(active_job, "FALLBACK", "agent", False, {
-            "name": "analyze_leftover_photo",
-            "reason": model_info.get("reason", "Photo analysis used its deterministic fallback."),
-            "rationale": "The deterministic, closed-set fallback was used; human confirmation remains required.",
+            "served_status": request.served_status,
+            "approved_items": safely_approved,
+            "compost_only": compost_only,
+            "fallback": model_info["fallback"],
         })
-    save_job(active_job["batch_id"], active_job)
+        if model_info.get("fallback"):
+            _append_job_event(active_job, "FALLBACK", "agent", False, {
+                "name": "analyze_leftover_photo",
+                "reason": model_info.get("reason", "Photo analysis used its deterministic fallback."),
+                "rationale": "The deterministic, closed-set fallback was used; human confirmation remains required.",
+            })
+        save_job(active_job["batch_id"], active_job)
     return {
         "observations": observations,
         "unmatched": unmatched,
@@ -431,6 +564,7 @@ def _new_job_snapshot() -> dict[str, Any]:
         "token_usage": {"prompt_tokens": 0, "output_tokens": 0, "calls": 0},
         "status": "DRAFT",
         "venue_name": "Demo Hotel Dubai",
+        "contact": "",
         "event_name": "Evening banquet service",
         "dishes": ["Vegetable biryani", "Grilled chicken"],
         "food_summary": "Vegetable biryani and grilled chicken portions",
@@ -440,6 +574,7 @@ def _new_job_snapshot() -> dict[str, Any]:
         "allergens": ["Dairy", "Nuts"],
         "halal_status": "verified by venue",
         "pickup_location": "Demo Hotel Dubai, Business Bay",
+        "pickup_location_coordinates": None,
         "remaining_safe_seconds": 3600,
         "clock_speed": 1,
         "clock_anchor": now.isoformat(),
@@ -463,7 +598,108 @@ def _new_job_snapshot() -> dict[str, Any]:
         "allocations": [],
         "residual_items": [],
         "confirmed_untouched_kg": None,
+        "compost_booking_status": "pending",
+        "compost_scheduled_at": None,
+        "external_tracking": [],
+        "estimated_pickup_at": None,
+        "plan_cancellation_notified": False,
     }
+
+
+def _upsert_external_tracking(
+    job: dict[str, Any],
+    *,
+    service: str,
+    name: str,
+    status: str,
+    pickup_location: str | None = None,
+    destination_location: str | None = None,
+    eta_min: int | None = None,
+    scheduled_at: str | None = None,
+    estimated_pickup_at: str | None = None,
+) -> None:
+    tracking = job.setdefault("external_tracking", [])
+    entry = next((item for item in tracking if item.get("service") == service), None)
+    if entry is None:
+        entry = {"service": service, "name": name}
+        tracking.append(entry)
+    entry.update({
+        "name": name,
+        "status": status,
+        "pickup_location": pickup_location or job.get("pickup_location", "Venue pickup point"),
+        "destination_location": destination_location or "Simulated partner destination",
+        "eta_min": eta_min,
+        "scheduled_at": scheduled_at,
+    })
+    if estimated_pickup_at is not None:
+        entry["estimated_pickup_at"] = estimated_pickup_at
+
+
+def _estimated_pickup_at(job: dict[str, Any], eta_minutes: int = 20) -> str:
+    estimate = (datetime.now(timezone.utc) + timedelta(minutes=eta_minutes)).isoformat()
+    job["estimated_pickup_at"] = estimate
+    return estimate
+
+
+def _notify_rescue_plan_cancelled(
+    job: dict[str, Any],
+    reason: str,
+    accepted_recipient: str,
+) -> None:
+    if job.get("plan_cancellation_notified"):
+        return
+
+    estimated_pickup_at = job.get("estimated_pickup_at") or _estimated_pickup_at(job)
+    recipient_label = {
+        "uae-food-bank": "Food Bank",
+        "registered-charity": "Registered charity",
+    }.get(accepted_recipient, accepted_recipient)
+    notification = {
+        "batch_id": job["batch_id"],
+        "accepted_recipient": accepted_recipient,
+        "reason": reason,
+        "estimated_pickup_at": estimated_pickup_at,
+        "message": f"{recipient_label} accepted, but the agent cancelled the rescue plan: {reason}",
+    }
+    notified_services = ["uae-food-bank", "registered-charity"]
+    for service, tracking_service, name, destination in (
+        ("uae-food-bank", "food-bank", "UAE Food Bank (simulated)", "UAE Food Bank hub (simulated)"),
+        ("registered-charity", "charity", "Registered charity (simulated)", "Registered charity hub (simulated)"),
+    ):
+        create_record(service, {**notification, "recipient": name}, "SIMULATED_CANCELLED")
+        _upsert_external_tracking(
+            job,
+            service=tracking_service,
+            name=name,
+            status="cancelled",
+            destination_location=destination,
+            estimated_pickup_at=estimated_pickup_at,
+        )
+
+    logistics = next((item for item in job.get("external_tracking", []) if item.get("service") == "logistics"), None)
+    if logistics and logistics.get("status") in {"requested", "accepted", "in-transit"}:
+        notified_services.append("collecteroo")
+        create_record(
+            "collecteroo",
+            {
+                **notification,
+                "pickup_location": job.get("pickup_location", "Venue pickup point"),
+                "dropoff_location": logistics.get("destination_location", "Simulated recipient"),
+                "package_count": 1,
+                "estimated_weight_kg": job.get("estimated_weight_kg", 0),
+                "transport_type": "chilled",
+                "pickup_deadline": estimated_pickup_at,
+                "notes": f"Simulated cancellation notice: {reason}",
+            },
+            "SIMULATED_CANCELLED",
+        )
+        logistics.update({"status": "cancelled", "estimated_pickup_at": estimated_pickup_at})
+
+    job["plan_cancellation_notified"] = True
+    _append_job_event(job, "RESCUE_PLAN_CANCELLED", "agent", True, {
+        **notification,
+        "notified_services": notified_services,
+    })
 
 
 def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -482,15 +718,22 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
     job.setdefault("reconcile", Reconcile().model_dump())
     job.setdefault("outcome", "")
     job.setdefault("end_of_service_outcome", "")
+    job.setdefault("pickup_location_coordinates", None)
+    job.setdefault("contact", "")
     # v2.1 defaults
     job.setdefault("allocations", [])
     job.setdefault("residual_items", [])
     job.setdefault("confirmed_untouched_kg", None)
+    job.setdefault("compost_booking_status", "pending")
+    job.setdefault("compost_scheduled_at", None)
+    job.setdefault("external_tracking", [])
+    job.setdefault("estimated_pickup_at", None)
+    job.setdefault("plan_cancellation_notified", False)
     return job
 
 
 def _seed_demo_event() -> None:
-    if list_food_events():
+    if get_food_event("event-demo-banquet") is not None:
         return
     event = FoodEvent(
         id="event-demo-banquet",
@@ -707,6 +950,33 @@ def _record_tool_call(
     force_compost: bool = False,
 ) -> dict[str, Any] | None:
     definition = TOOL_REGISTRY[name]
+    if name == "send_offer":
+        recipient_name = str(inputs.get("recipient", "Food Bank"))
+        is_charity = "charity" in recipient_name.lower()
+        eta_minutes = int(inputs.get("pickup_eta_minutes", 20))
+        estimated_pickup_at = _estimated_pickup_at(job, eta_minutes)
+        inputs = {
+            **inputs,
+            "pickup_eta_minutes": eta_minutes,
+            "estimated_pickup_at": estimated_pickup_at,
+        }
+        _upsert_external_tracking(
+            job,
+            service="charity" if is_charity else "food-bank",
+            name=recipient_name,
+            status="requested",
+            destination_location=("Registered charity hub (simulated)" if is_charity else "UAE Food Bank hub (simulated)"),
+            eta_min=eta_minutes,
+            estimated_pickup_at=estimated_pickup_at,
+        )
+    elif name == "request_compost_booking":
+        _upsert_external_tracking(
+            job,
+            service="compost",
+            name="Compost partner (simulated)",
+            status="requested",
+            destination_location="Simulated compost collection point",
+        )
     context = {
         "event": get_food_event(job.get("event_id", "")) or {},
         "analysis": {"observations": job.get("observations", []), "unmatched": job.get("unmatched", [])},
@@ -754,12 +1024,19 @@ def _record_tool_call(
 
 def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
     menu_names = [item["name"] for item in event.get("menu_items", [])]
+    event_latitude = event.get("location_latitude")
+    event_longitude = event.get("location_longitude")
+    weather_location = (
+        {"latitude": float(event_latitude), "longitude": float(event_longitude)}
+        if isinstance(event_latitude, (int, float)) and isinstance(event_longitude, (int, float))
+        else {}
+    )
     detected_names = list(job.get("approved_items", []))
     plan: list[tuple[str, dict[str, Any], str]] = [
         ("build_event_card", {"event_id": event["id"]}, "Load the selected event and its saved menu."),
         ("analyze_leftover_photo", {"menu_names": menu_names, "photo_name": (job.get("photos") or [{}])[-1].get("name", "")}, "Use the photo analysis constrained to this event menu."),
         ("compare_to_menu", {"menu_names": menu_names, "detected_names": detected_names}, "Reject detections outside the closed-set event menu."),
-        ("get_weather", {"latitude": 25.2048, "longitude": 55.2708}, "Fetch ambient context; it cannot change the safety window."),
+        ("get_weather", weather_location, "Fetch live ambient context only when the saved event has coordinates; it cannot change the safety window."),
         ("compute_safe_window", {"minutes": 60, "policy": "demo-policy-v1"}, "Use fixed policy inputs for the countdown."),
         ("rank_recipients", {"recipient_names": ["Kitchens and charities", "Food Bank", "Compost"]}, "Rank allowed destinations for the current event."),
         ("estimate_eta", {"origin": [55.2708, 25.2048], "destination": [55.31, 25.22]}, "Estimate the route with straight-line fallback."),
@@ -796,6 +1073,7 @@ def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
         "untouched_confirmed": job.get("untouched_confirmed") is True,
         "confirmed_items": detected_names,
         "remaining_minutes": _remaining_seconds(job) // 60,
+        "pickup_eta_minutes": 20,
     }
     _record_tool_call(job, "send_offer", offer_inputs, "Send an offer only after policy-approved intake.")
 
@@ -830,7 +1108,8 @@ def _run_existing_rescue(
         pickup_location=job["pickup_location"],
         food_bank_location="Simulated community partner",
         charity_location="Simulated registered charity hub",
-        collection_deadline=datetime.now(timezone.utc).isoformat(),
+        collection_deadline=job.get("estimated_pickup_at") or _estimated_pickup_at(job),
+        estimated_pickup_at=job.get("estimated_pickup_at") or _estimated_pickup_at(job),
     )
     return run_rescue(request)
 
@@ -857,6 +1136,11 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         job["cancelled"] = True
         _append_job_event(job, "WINDOW_EXPIRED", "system", False, {})
         if job["status"] in {"ACCEPTED", "PICKED_UP"}:
+            _notify_rescue_plan_cancelled(
+                job,
+                "Safe window expired before recipient handover.",
+                str(job.get("selected_recipient") or "Food Bank"),
+            )
             revoke_demo_rescue(
                 job["batch_id"],
                 RescueRevokeRequest(reason="Safe window expired before recipient handover."),
@@ -936,6 +1220,8 @@ def _validate_job_actor(command: JobCommand) -> None:
         "DELIVERY_CONFIRMED": "driver",
         "ALLOCATION_DELIVERED": "driver",
         "ALLOCATION_FAILED": "agent",
+        "COMPOST_ACCEPTED": "composter",
+        "COMPOST_SCHEDULED": "composter",
         "COMPOST_CONFIRMED": "composter",
         "HUMAN_TAKEOVER": "organiser",
         "DEMO_CLOCK_CHANGED": "organiser",
@@ -1151,6 +1437,11 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
         elif event_type == "CHEF_CONFIRMED":
             if job["status"] != "DRAFT":
                 raise HTTPException(status_code=409, detail="This job intake is already confirmed.")
+            if payload.get("quick_rescue") is True:
+                job["event_id"] = ""
+                job["observations"] = []
+                job["approved_items"] = []
+                job["compost_only"] = []
             if job.get("event_id") and not job.get("end_of_service_outcome"):
                 raise HTTPException(
                     status_code=409,
@@ -1178,7 +1469,12 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 job.update({
                     "event_name": event["name"],
                     "venue_name": event["venue"],
-                    "pickup_location": event["venue"],
+                    "pickup_location": event.get("pickup_location") or event["venue"],
+                    "pickup_location_coordinates": (
+                        {"latitude": event["location_latitude"], "longitude": event["location_longitude"]}
+                        if event.get("location_latitude") is not None and event.get("location_longitude") is not None
+                        else None
+                    ),
                     "allergens": sorted({
                         allergen
                         for item in event["menu_items"]
@@ -1186,6 +1482,32 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                         for allergen in item["allergens"]
                     }),
                     "halal_status": "declared by venue; unverified",
+                })
+            elif payload.get("quick_rescue") is True:
+                required_quick_fields = {
+                    "event_name": "event or organiser name",
+                    "venue_name": "venue",
+                    "contact": "contact details",
+                    "pickup_location": "pickup address",
+                    "food_description": "food description",
+                }
+                missing_fields = [
+                    label for field, label in required_quick_fields.items()
+                    if not str(payload.get(field, "")).strip()
+                ]
+                if missing_fields:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Provide the quick-rescue " + ", ".join(missing_fields) + ".",
+                    )
+                job.update({
+                    "event_name": str(payload["event_name"]).strip(),
+                    "venue_name": str(payload["venue_name"]).strip(),
+                    "contact": str(payload["contact"]).strip(),
+                    "pickup_location": str(payload["pickup_location"]).strip(),
+                    "pickup_location_coordinates": payload.get("pickup_location_coordinates"),
+                    "food_summary": str(payload["food_description"]).strip(),
+                    "halal_status": "not recorded for quick rescue",
                 })
             untouched = payload.get("untouched_confirmed") is True
             handling_history_confirmed = payload.get("handling_history_confirmed") is True
@@ -1209,7 +1531,7 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
             job.update(
                 {
                     "dishes": dishes,
-                    "food_summary": ", ".join(dishes),
+                    "food_summary": str(payload.get("food_description") or ", ".join(dishes)),
                     "photo_name": confirmation.photo_name,
                     "estimated_weight_kg": confirmation.estimated_weight_kg,
                     "untouched_confirmed": untouched,
@@ -1289,6 +1611,12 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 if event is None:
                     raise HTTPException(status_code=409, detail="The selected event no longer exists.")
                 _run_intake_tool_loop(job, event)
+            run_agent_loop(
+                job,
+                "chef_intake_confirmed",
+                append_event=_append_job_event,
+                record_tool_call=_record_tool_call,
+            )
             policy = safety_gate(
                 {
                     "batch_id": batch_id,
@@ -1305,7 +1633,21 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 job["status"] = "OFFERING"
                 job["current_tier"] = 1
                 job["rungs"]["1"]["state"] = "offered"
-                _append_job_event(job, "OFFER_SENT", "agent", True, {"recipient": "Food Bank / charity"})
+                estimated_pickup_at = job.get("estimated_pickup_at") or _estimated_pickup_at(job, 20)
+                _upsert_external_tracking(
+                    job,
+                    service="food-bank",
+                    name="Food Bank",
+                    status="requested",
+                    destination_location="UAE Food Bank hub (simulated)",
+                    eta_min=20,
+                    estimated_pickup_at=estimated_pickup_at,
+                )
+                _append_job_event(job, "OFFER_SENT", "agent", True, {
+                    "recipient": "Food Bank / charity",
+                    "estimated_pickup_at": estimated_pickup_at,
+                    "pickup_eta_minutes": 20,
+                })
             else:
                 reason = policy["safety_reason"]
                 for tier in ("1", "2"):
@@ -1345,6 +1687,13 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 )
                 rung["state"] = "declined"
                 rung["attempts"].append({"recipient": recipient, "state": "declined", "reason": reason})
+                _upsert_external_tracking(
+                    job,
+                    service="charity" if tier == "2" else "food-bank",
+                    name=recipient,
+                    status="declined",
+                    destination_location="Registered charity hub (simulated)" if tier == "2" else "UAE Food Bank hub (simulated)",
+                )
                 if tier == "1":
                     job["food_bank_decline_reason"] = reason
                     job["current_tier"] = 2
@@ -1359,10 +1708,15 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                             "untouched_confirmed": job.get("untouched_confirmed") is True,
                             "confirmed_items": job.get("approved_items", job.get("dishes", [])),
                             "remaining_minutes": max(0, _remaining_seconds(job) // 60),
+                            "pickup_eta_minutes": 20,
                         },
                         "Send the next eligible simulated offer after replanning.",
                     )
-                    _append_job_event(job, "OFFER_SENT", "agent", True, {"recipient": "Registered charity"})
+                    _append_job_event(job, "OFFER_SENT", "agent", True, {
+                        "recipient": "Registered charity",
+                        "estimated_pickup_at": job.get("estimated_pickup_at"),
+                        "pickup_eta_minutes": 20,
+                    })
                 else:
                     job["charity_decline_reason"] = reason
                     _append_job_event(job, event_type, command.actor, True, {"recipient": recipient, "reason": reason})
@@ -1384,6 +1738,7 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                     _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {"reason": "all recipients declined"})
             else:
                 if _remaining_seconds(job) // 60 < 35:
+                    cancellation_reason = "Safe window no longer covers pickup ETA and buffer."
                     _run_existing_rescue(
                         job,
                         "decline",
@@ -1401,20 +1756,20 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                         "REPLAN",
                         "agent",
                         False,
-                        {"reason": "safe window no longer covers pickup ETA and buffer"},
+                        {"reason": cancellation_reason},
                     )
                     _append_job_event(
                         job,
                         "COMPOST_REQUESTED",
                         "agent",
                         True,
-                        {"reason": "safe window no longer covers pickup ETA and buffer"},
+                        {"reason": cancellation_reason},
                     )
                     _record_tool_call(
                         job,
                         "request_compost_booking",
-                        {"reason": "safe window no longer covers pickup ETA and buffer", "weight_kg": job["estimated_weight_kg"]},
-                        "The safe window can no longer cover pickup and the safety buffer.",
+                        {"reason": cancellation_reason, "weight_kg": job["estimated_weight_kg"]},
+                        cancellation_reason,
                         force_compost=True,
                     )
                     result = None
@@ -1436,6 +1791,20 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                             status_code=422,
                             detail="Enter an estimated accepted weight when accepting only some dishes.",
                         )
+                if job["status"] == "COMPOST_REQUESTED":
+                    _append_job_event(job, "OFFER_ACCEPTED", command.actor, True, {
+                        "recipient": recipient,
+                        "agent_rejected": True,
+                        "reason": cancellation_reason,
+                        "accepted_items": accepted_items,
+                    })
+                    rung["attempts"].append({
+                        "recipient": recipient,
+                        "state": "accepted_then_cancelled",
+                        "reason": cancellation_reason,
+                    })
+                    _notify_rescue_plan_cancelled(job, cancellation_reason, recipient)
+                if declined_items and job["status"] == "OFFERING":
                     job["estimated_weight_kg"] = float(accepted_weight)
                     job["compost_only"] = sorted(set(job.get("compost_only", []) + declined_items))
                     job["reconcile"]["per_dish_acceptance"].update({item: False for item in declined_items})
@@ -1453,10 +1822,11 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                         {"request_id": batch_id, "actual_weight_kg": float(accepted_weight)},
                         "Update the simulated request to the recipient-accepted dishes and weight.",
                     )
-                job["reconcile"]["per_dish_acceptance"].update({item: True for item in accepted_items})
-                job["approved_items"] = list(accepted_items)
-                job["dishes"] = list(accepted_items)
-                job["food_summary"] = ", ".join(accepted_items)
+                if job["status"] == "OFFERING":
+                    job["reconcile"]["per_dish_acceptance"].update({item: True for item in accepted_items})
+                    job["approved_items"] = list(accepted_items)
+                    job["dishes"] = list(accepted_items)
+                    job["food_summary"] = ", ".join(accepted_items)
                 if tier == "1":
                     if result is None and job["status"] == "OFFERING":
                         job["food_bank_response"] = "accept"
@@ -1469,6 +1839,23 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                     rung["state"] = "accepted"
                     rung["attempts"].append({"recipient": recipient, "state": "accepted"})
                     job["selected_recipient"] = result["selected_recipient"]
+                    _upsert_external_tracking(
+                        job,
+                        service="charity" if tier == "2" else "food-bank",
+                        name=recipient,
+                        status="accepted",
+                        destination_location="Registered charity hub (simulated)" if tier == "2" else "UAE Food Bank hub (simulated)",
+                        estimated_pickup_at=job.get("estimated_pickup_at"),
+                    )
+                    _upsert_external_tracking(
+                        job,
+                        service="logistics",
+                        name="Simulated logistics partner",
+                        status="requested",
+                        destination_location=f"{recipient} (simulated)",
+                        eta_min=20,
+                        estimated_pickup_at=job.get("estimated_pickup_at"),
+                    )
                     job["status"] = "ACCEPTED"
                     job["pickup_code"] = f"{secrets.randbelow(100_000_000):08d}"
                     job["delivery_pin"] = f"{secrets.randbelow(1_000_000):06d}"
@@ -1510,6 +1897,19 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
             )
             job["pickup_temperature_c"] = float(temperature)
             job["status"] = "PICKED_UP"
+            allocations = list_job_allocations(batch_id)
+            logistics_provider = next(
+                (allocation.get("logistics_provider") for allocation in reversed(allocations) if allocation.get("logistics_provider")),
+                "Logistics partner (simulated)",
+            )
+            _upsert_external_tracking(
+                job,
+                service="logistics",
+                name=str(logistics_provider),
+                status="in-transit",
+                eta_min=0,
+                destination_location=f"{job.get('selected_recipient') or 'Recipient'} (simulated)",
+            )
             _append_job_event(job, event_type, command.actor, False, {"temperature_c": float(temperature)})
         elif event_type == "DELIVERY_CONFIRMED":
             if job["status"] != "PICKED_UP":
@@ -1524,6 +1924,22 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 {"stage": "delivery", "temperature_c": float(job.get("pickup_temperature_c") or 0)},
                 "Record the final PIN-verified delivery handover.",
             )
+            recipient_name = str(job.get("selected_recipient") or "Food Bank")
+            recipient_service = "charity" if "charity" in recipient_name.lower() else "food-bank"
+            _upsert_external_tracking(
+                job,
+                service=recipient_service,
+                name=recipient_name,
+                status="delivered",
+                destination_location=("Registered charity hub (simulated)" if recipient_service == "charity" else "UAE Food Bank hub (simulated)"),
+            )
+            _upsert_external_tracking(
+                job,
+                service="logistics",
+                name="Simulated logistics partner",
+                status="delivered",
+                destination_location=f"{recipient_name} (simulated)",
+            )
             job["status"] = "SEALED"
             if job["current_tier"] in {1, 2}:
                 job["rungs"][str(job["current_tier"])]["state"] = "done"
@@ -1537,11 +1953,57 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 "Calculate labelled meal and CO2e estimates for the audit record.",
             )
             _append_job_event(job, "AUDIT_SEALED", "system", False, {"hash_chain_verified": True})
+        elif event_type == "COMPOST_ACCEPTED":
+            if job["status"] != "COMPOST_REQUESTED":
+                raise HTTPException(status_code=409, detail="There is no compost booking to accept.")
+            if job.get("compost_booking_status") == "accepted":
+                raise HTTPException(status_code=409, detail="This compost booking has already been accepted.")
+            job["compost_booking_status"] = "accepted"
+            _upsert_external_tracking(
+                job,
+                service="compost",
+                name="Compost partner (simulated)",
+                status="accepted",
+                pickup_location=job.get("pickup_location", "Venue pickup point"),
+                destination_location="Simulated compost collection point",
+            )
+            _append_job_event(job, event_type, command.actor, True, {
+                "recipient": "Compost partner (simulated)",
+                "response": "accepted",
+            })
+        elif event_type == "COMPOST_SCHEDULED":
+            if job["status"] != "COMPOST_REQUESTED" or job.get("compost_booking_status") != "accepted":
+                raise HTTPException(status_code=409, detail="Accept the compost booking before proposing a collection time.")
+            raw_scheduled_at = str(payload.get("scheduled_at", "")).strip()
+            try:
+                scheduled_at = datetime.fromisoformat(raw_scheduled_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Provide a valid scheduled collection date and time.") from exc
+            if scheduled_at.tzinfo is None:
+                raise HTTPException(status_code=422, detail="Scheduled collection time must include a timezone.")
+            if scheduled_at <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=422, detail="Scheduled collection time must be in the future.")
+            job["compost_scheduled_at"] = scheduled_at.astimezone(timezone.utc).isoformat()
+            _upsert_external_tracking(
+                job,
+                service="compost",
+                name="Compost partner (simulated)",
+                status="scheduled",
+                pickup_location=job.get("pickup_location", "Venue pickup point"),
+                destination_location="Simulated compost collection point",
+                scheduled_at=job["compost_scheduled_at"],
+            )
+            _append_job_event(job, event_type, command.actor, True, {
+                "recipient": "Compost partner (simulated)",
+                "scheduled_at": job["compost_scheduled_at"],
+            })
         elif event_type == "COMPOST_CONFIRMED":
             if job["status"] != "COMPOST_REQUESTED":
                 raise HTTPException(status_code=409, detail="There is no compost request to confirm.")
             if not _verify_compost_otp(job, str(payload.get("verification_code", ""))):
                 raise HTTPException(status_code=422, detail="The compost collection code did not match.")
+            if job.get("compost_booking_status") != "accepted" or not job.get("compost_scheduled_at"):
+                raise HTTPException(status_code=409, detail="The compost partner must accept and schedule the booking before collection.")
             job["status"] = "SEALED"
             job["rungs"]["3"]["state"] = "done"
             job["current_tier"] = 0
@@ -1552,6 +2014,14 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 "calculate_impact",
                 {"weight_kg": job["estimated_weight_kg"], "co2e_factor": 2.5},
                 "Calculate labelled impact estimates for the compost outcome.",
+            )
+            _upsert_external_tracking(
+                job,
+                service="compost",
+                name="Compost partner (simulated)",
+                status="delivered",
+                destination_location="Simulated compost collection point",
+                scheduled_at=job.get("compost_scheduled_at"),
             )
             _append_job_event(job, "AUDIT_SEALED", "system", False, {"hash_chain_verified": True})
         elif event_type == "TRANSPORT_CONFIRMED":
@@ -1590,6 +2060,15 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
             allocation["logistics_provider"] = who
             allocation["status"] = "ACCEPTED"
             save_allocation(allocation)
+            _upsert_external_tracking(
+                job,
+                service="logistics",
+                name=who,
+                status="accepted",
+                pickup_location=job.get("pickup_location", "Venue pickup point"),
+                destination_location=allocation.get("recipient_name", "Simulated recipient") + " (simulated)",
+                eta_min=int(eta_min),
+            )
             _record_tool_call(
                 job,
                 "confirm_transport",
@@ -1722,6 +2201,13 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 job["pickup_code_attempts"] = 0
                 job["delivery_pin_attempts"] = 0
             job["selected_recipient"] = recipient_name
+            _upsert_external_tracking(
+                job,
+                service="charity" if tier == "2" else "food-bank",
+                name=recipient_name,
+                status="accepted",
+                destination_location="Registered charity hub (simulated)" if tier == "2" else "UAE Food Bank hub (simulated)",
+            )
             _record_tool_call(
                 job,
                 "generate_handover_codes",

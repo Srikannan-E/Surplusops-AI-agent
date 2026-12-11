@@ -38,6 +38,7 @@ def offer_to_food_bank(
     response: Literal["accept", "decline"],
     decline_reason: str,
     ready_at: str,
+    estimated_pickup_at: str,
     pickup_location: str,
 ) -> dict[str, Any]:
     payload = {
@@ -50,6 +51,7 @@ def offer_to_food_bank(
         "allergens_from_menu": allergens_from_menu,
         "halal_status": halal_status,
         "ready_at": ready_at,
+        "estimated_pickup_at": estimated_pickup_at,
         "pickup_location": pickup_location,
         "simulated_response": response,
         "decline_reason": decline_reason if response == "decline" else "",
@@ -78,6 +80,7 @@ def offer_to_charity(
     decline_reason: str,
     location: str,
     required_until: str,
+    estimated_pickup_at: str,
 ) -> dict[str, Any]:
     payload = {
         "batch_id": batch_id,
@@ -86,6 +89,7 @@ def offer_to_charity(
         "charity_name": "Registered charity (simulated)",
         "pickup_location": location,
         "required_until": required_until,
+        "estimated_pickup_at": estimated_pickup_at,
         "simulated_response": response,
         "decline_reason": decline_reason if response == "decline" else "",
     }

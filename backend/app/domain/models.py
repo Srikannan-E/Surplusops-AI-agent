@@ -73,6 +73,9 @@ class FoodEvent(StrictModel):
     name: str = Field(min_length=2, max_length=160)
     type: str = Field(min_length=2, max_length=80)
     venue: str = Field(min_length=2, max_length=160)
+    pickup_location: str = Field(default="", max_length=240)
+    location_latitude: float | None = Field(default=None, ge=-90, le=90)
+    location_longitude: float | None = Field(default=None, ge=-180, le=180)
     start: str = Field(min_length=8, max_length=40)
     end: str = Field(min_length=8, max_length=40)
     guest_count: int = Field(ge=1, le=100000)
@@ -145,6 +148,7 @@ class FoodBankRequest(StrictModel):
     estimated_weight_kg: float = Field(gt=0, le=5000)
     untouched_confirmed: bool
     ready_at: str = Field(min_length=8, max_length=32)
+    estimated_pickup_at: str = Field(min_length=8, max_length=32)
     allergens_from_menu: list[str] = Field(default_factory=list, max_length=30)
     halal_status: Literal["venue_declared", "verified_by_venue", "unknown"] = "unknown"
     simulated_response: RecipientResponse = "accept"
@@ -157,6 +161,7 @@ class CharityRequest(StrictModel):
     charity_name: str = Field(min_length=2, max_length=120)
     pickup_location: str = Field(min_length=2, max_length=200)
     required_until: str = Field(min_length=8, max_length=32)
+    estimated_pickup_at: str = Field(min_length=8, max_length=32)
     simulated_response: RecipientResponse = "accept"
 
 
@@ -181,6 +186,7 @@ class RescueRunRequest(StrictModel):
     food_bank_location: str = Field(default="UAE Food Bank hub (simulated)", max_length=200)
     charity_location: str = Field(default="Registered charity hub (simulated)", max_length=200)
     collection_deadline: str = Field(min_length=8, max_length=32)
+    estimated_pickup_at: str = Field(default="", max_length=32)
 
 
 class IntakeConfirmation(StrictModel):
@@ -234,6 +240,8 @@ class JobCommand(StrictModel):
         "DELIVERY_CONFIRMED",
         "ALLOCATION_DELIVERED",
         "ALLOCATION_FAILED",
+        "COMPOST_ACCEPTED",
+        "COMPOST_SCHEDULED",
         "COMPOST_CONFIRMED",
         "HUMAN_TAKEOVER",
         "DEMO_CLOCK_CHANGED",

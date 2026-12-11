@@ -95,6 +95,7 @@ export type DemoSession = {
   charity_response: 'accept' | 'decline'
   charity_decline_reason: string
   pickup_location: string
+  estimated_pickup_at?: string | null
   food_bank_location: string
   charity_location: string
   collection_deadline: string
@@ -153,6 +154,8 @@ export type DemoJob = {
   allergens: string[]
   halal_status: string
   pickup_location: string
+  estimated_pickup_at?: string | null
+  pickup_location_coordinates?: { latitude: number; longitude: number } | null
   remaining_safe_seconds: number
   clock_speed: number
   clock_anchor: string
@@ -185,6 +188,18 @@ export type DemoJob = {
   allocations?: AllocationRecord[]
   residual_items?: string[]
   confirmed_untouched_kg?: number | null
+  compost_booking_status?: 'pending' | 'accepted'
+  compost_scheduled_at?: string | null
+  external_tracking?: Array<{
+    service: 'food-bank' | 'charity' | 'compost' | 'logistics'
+    name: string
+    status: 'requested' | 'accepted' | 'scheduled' | 'in-transit' | 'delivered' | 'declined' | 'failed' | 'cancelled'
+    pickup_location: string
+    destination_location: string
+    eta_min?: number | null
+    scheduled_at?: string | null
+    estimated_pickup_at?: string | null
+  }>
 }
 
 export type EventMenuItem = {
@@ -206,6 +221,9 @@ export type FoodEvent = {
   name: string
   type: string
   venue: string
+  pickup_location?: string
+  location_latitude?: number | null
+  location_longitude?: number | null
   start: string
   end: string
   guest_count: number
@@ -242,6 +260,8 @@ export type JobCommandType =
   | 'DELIVERY_CONFIRMED'
   | 'ALLOCATION_DELIVERED'
   | 'ALLOCATION_FAILED'
+  | 'COMPOST_ACCEPTED'
+  | 'COMPOST_SCHEDULED'
   | 'COMPOST_CONFIRMED'
   | 'HUMAN_TAKEOVER'
   | 'DEMO_CLOCK_CHANGED'

@@ -83,6 +83,18 @@ def get_recipient(recipient_id: str) -> RecipientModel | None:
     return _RECIPIENTS_BY_ID.get(recipient_id)
 
 
+def rank_recipients(
+    weight_kg: float,
+    item_categories: list[str],
+    exclude_ids: set[str] | None = None,
+) -> list[RecipientModel]:
+    """Deterministically rank eligible recipients for the live rescue ladder."""
+    eligible = eligible_recipients(weight_kg, item_categories, exclude_ids)
+    # Human-consumption providers precede compost; explicit order is Food Bank, charities.
+    rank_order = {"food_bank": 0, "charity": 1, "compost_partner": 2}
+    return sorted(eligible, key=lambda recipient: rank_order.get(recipient.kind, 99))
+
+
 def eligible_recipients(
     weight_kg: float,
     item_categories: list[str],

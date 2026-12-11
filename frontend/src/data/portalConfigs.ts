@@ -82,6 +82,7 @@ export const foodBankConfig: PortalConfig = {
     { name: 'food_summary', label: 'Food description', type: 'textarea', required: true, defaultValue: 'Vegetable biryani and grilled chicken portions', full: true },
     { name: 'estimated_weight_kg', label: 'Estimated weight (kg)', type: 'number', required: true, min: 0.1, step: 0.1, defaultValue: 24 },
     { name: 'ready_at', label: 'Ready for collection', type: 'text', required: true, defaultValue: localDateTime(1) },
+    { name: 'estimated_pickup_at', label: 'Estimated pickup time', type: 'text', required: true, defaultValue: localDateTime(1) },
     { name: 'allergens_from_menu', label: 'Menu allergens (comma separated)', type: 'text', defaultValue: 'Dairy, Nuts', full: true },
     {
       name: 'halal_status',
@@ -125,6 +126,7 @@ export const charityConfig: PortalConfig = {
     { name: 'charity_name', label: 'Charity name', type: 'text', required: true, defaultValue: 'Registered charity (simulated)' },
     { name: 'pickup_location', label: 'Pickup location', type: 'text', required: true, defaultValue: 'Demo Hotel Dubai' },
     { name: 'required_until', label: 'Storage required until', type: 'text', required: true, defaultValue: localDateTime(12) },
+    { name: 'estimated_pickup_at', label: 'Estimated pickup time', type: 'text', required: true, defaultValue: localDateTime(1) },
     {
       name: 'simulated_response',
       label: 'Simulated capacity response',

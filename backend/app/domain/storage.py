@@ -103,6 +103,32 @@ def initialize_storage() -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_allocations_job_id ON allocations(job_id)"
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_cache (
+                cache_key TEXT PRIMARY KEY,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_calls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cached INTEGER NOT NULL DEFAULT 0,
+                fallback_reason TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         columns = {
             row["name"]
             for row in connection.execute("PRAGMA table_info(simulation_events)").fetchall()
@@ -197,6 +223,40 @@ def verify_event_chain(events: list[dict[str, Any]]) -> bool:
             return False
         previous_hash = expected_hash
     return True
+
+
+def get_ai_cache(cache_key: str) -> dict[str, Any] | None:
+    with _lock, _connect() as connection:
+        row = connection.execute(
+            "SELECT response_json FROM ai_cache WHERE cache_key = ?", (cache_key,)
+        ).fetchone()
+        return json.loads(row["response_json"]) if row is not None else None
+
+
+def save_ai_cache(cache_key: str, response: dict[str, Any]) -> None:
+    with _lock, _connect() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO ai_cache (cache_key, response_json, created_at) VALUES (?, ?, ?)",
+            (cache_key, json.dumps(response, sort_keys=True), utc_now()),
+        )
+
+
+def save_ai_call(
+    *, batch_id: str, provider: str, model: str, capability: str,
+    latency_ms: int, prompt_tokens: int, output_tokens: int,
+    cached: bool, fallback_reason: str,
+) -> None:
+    with _lock, _connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO ai_calls
+            (batch_id, provider, model, capability, latency_ms, prompt_tokens,
+             output_tokens, cached, fallback_reason, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (batch_id, provider, model, capability, latency_ms, prompt_tokens,
+             output_tokens, 1 if cached else 0, fallback_reason, utc_now()),
+        )
 
 
 def utc_now() -> str:
@@ -396,6 +456,15 @@ def get_food_event(event_id: str) -> dict[str, Any] | None:
             (event_id,),
         ).fetchone()
     return json.loads(row["event_json"]) if row else None
+
+
+def delete_food_event(event_id: str) -> bool:
+    with _lock, _connect() as connection:
+        active = connection.execute("SELECT snapshot_json FROM demo_jobs WHERE active = 1 LIMIT 1").fetchone()
+        if active and json.loads(active["snapshot_json"]).get("event_id") == event_id:
+            return False
+        cursor = connection.execute("DELETE FROM food_events WHERE event_id = ?", (event_id,))
+        return cursor.rowcount > 0
 
 
 def list_food_events() -> list[dict[str, Any]]:

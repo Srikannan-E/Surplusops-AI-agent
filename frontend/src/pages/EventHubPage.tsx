@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { CalendarDays, Camera, MapPin, Pencil, Plus, Route, Trash2, Upload } from 'lucide-react'
+import { createFoodEvent, deleteFoodEvent, extractEventMenu, getFoodEvents, updateFoodEvent } from '../lib/api'
+import { useJobSync } from '../lib/useJobSync'
+import type { EventMenuItem, FoodEvent } from '../types'
+import './JobConsole.css'
+
+type EventDraft = {
+  name: string
+  venue: string
+  pickup_location: string
+  contact: string
+}
+
+function emptyDraft(): EventDraft {
+  return { name: '', venue: '', pickup_location: '', contact: '' }
+}
+
+export function EventHubPage() {
+  const navigate = useNavigate()
+  const { job, command } = useJobSync()
+  const menuInput = useRef<HTMLInputElement>(null)
+  const [events, setEvents] = useState<FoodEvent[]>([])
+  const [editing, setEditing] = useState<FoodEvent | null>(null)
+  const [showForm, setShowForm] = useState(false)
+  const [draft, setDraft] = useState<EventDraft>(emptyDraft)
+  const [menuItems, setMenuItems] = useState<EventMenuItem[]>([])
+  const [menuConfirmed, setMenuConfirmed] = useState(false)
+  const [coordinates, setCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
+  const [locationStatus, setLocationStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const loadEvents = async () => {
+    try {
+      setEvents(await getFoodEvents())
+      setError('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load events.')
+    }
+  }
+
+  useEffect(() => { void loadEvents() }, [])
+
+  const beginCreate = () => {
+    setEditing(null)
+    setDraft(emptyDraft())
+    setMenuItems([])
+    setMenuConfirmed(false)
+    setCoordinates(null)
+    setLocationStatus('')
+    setError('')
+    setShowForm(true)
+  }
+
+  const beginEdit = (event: FoodEvent) => {
+    setEditing(event)
+    setDraft({
+      name: event.name,
+      venue: event.venue,
+      pickup_location: event.pickup_location || event.venue,
+      contact: event.contact,
+    })
+    setMenuItems(event.menu_items)
+    setMenuConfirmed(event.menu_items.every((item) => item.confirmed))
+    setCoordinates(event.location_latitude != null && event.location_longitude != null
+      ? { latitude: event.location_latitude, longitude: event.location_longitude }
+      : null)
+    setLocationStatus('')
+    setError('')
+    setShowForm(true)
+  }
+
+  const extractMenu = async (change: ChangeEvent<HTMLInputElement>) => {
+    const file = change.currentTarget.files?.[0]
+    change.currentTarget.value = ''
+    if (!file) return
+    setBusy(true)
+    setError('')
+    try {
+      const contentType = file.type || 'application/octet-stream'
+      const isText = contentType.startsWith('text/')
+      const dataUrl = isText ? '' : await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`))
+        reader.readAsDataURL(file)
+      })
+      const result = await extractEventMenu({
+        text: isText ? await file.text() : '',
+        filename: file.name,
+        content_type: contentType,
+        file_base64: dataUrl.split(',')[1] ?? '',
+      })
+      setMenuItems(result.items)
+      setMenuConfirmed(false)
+      if (!draft.name) setDraft((current) => ({ ...current, name: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') }))
+      if (!result.items.length) setError('No menu items were extracted. The event can still be saved for a quick rescue.')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not extract the menu.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const captureLocation = () => {
+    if (!navigator.geolocation) {
+      setLocationStatus('Device location is unavailable; enter the pickup address manually.')
+      return
+    }
+    setLocationStatus('Requesting location permission…')
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setCoordinates({ latitude: coords.latitude, longitude: coords.longitude })
+        setLocationStatus('Coordinates captured. Enter or confirm the pickup address.')
+      },
+      () => setLocationStatus('Location permission was unavailable; enter the pickup address manually.'),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+    )
+  }
+
+  const saveEvent = async (submitEvent: FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault()
+    if (menuItems.length && (!menuConfirmed || menuItems.some((item) => !item.confirmed))) {
+      setError('Confirm the extracted menu details, or remove the menu and save this as a quick-rescue event.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    const now = new Date()
+    const event: FoodEvent = {
+      id: editing?.id ?? `event-${crypto.randomUUID()}`,
+      name: draft.name.trim(),
+      type: editing?.type ?? 'Event',
+      venue: draft.venue.trim(),
+      pickup_location: draft.pickup_location.trim(),
+      location_latitude: coordinates?.latitude ?? null,
+      location_longitude: coordinates?.longitude ?? null,
+      start: editing?.start ?? now.toISOString(),
+      end: editing?.end ?? new Date(now.getTime() + 4 * 60 * 60_000).toISOString(),
+      guest_count: editing?.guest_count ?? 1,
+      contact: draft.contact.trim(),
+      status: editing?.status ?? 'planned',
+      menu_items: menuItems.map((item) => ({ ...item, confirmed: menuConfirmed })),
+    }
+    try {
+      const saved = editing ? await updateFoodEvent(editing.id, event) : await createFoodEvent(event)
+      setEvents((current) => [saved, ...current.filter((item) => item.id !== saved.id)])
+      setShowForm(false)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save this event.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (event: FoodEvent) => {
+    if (!window.confirm(`Delete “${event.name}”?`)) return
+    setBusy(true)
+    setError('')
+    try {
+      await deleteFoodEvent(event.id)
+      setEvents((current) => current.filter((item) => item.id !== event.id))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not delete the event.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const startIntake = async (event?: FoodEvent, quick = false) => {
+    if (!job) {
+      setError('The active rescue is still loading. Try again in a moment.')
+      return
+    }
+    if (job.status !== 'DRAFT' && job.status !== 'SEALED') {
+      setError('A rescue is already in progress. Resume it before starting another intake.')
+      return
+    }
+    try {
+      if (job.status === 'SEALED') await command('JOB_RESET', 'organiser')
+      const query = new URLSearchParams()
+      if (quick) query.set('quick', '1')
+      if (event) query.set('event_id', event.id)
+      navigate(`/intake?${query.toString()}`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not start a new rescue.')
+    }
+  }
+
+  const rescueInProgress = Boolean(job && job.status !== 'DRAFT' && job.status !== 'SEALED')
+
+  return <div className="simple-console event-hub">
+    <header className="simple-header">
+      <a className="simple-brand" href="/">SurplusOps</a>
+      <span className="event-hub-caption">EVENTS</span>
+    </header>
+    <main className="event-hub-main">
+      <div className="event-hub-heading">
+        <div><p className="simple-eyebrow">VENUE OPERATIONS</p><h1>Events</h1></div>
+        {!showForm && <button className="simple-primary" onClick={beginCreate} type="button"><Plus size={17} />Create event</button>}
+      </div>
+      {error && <p className="simple-error" role="alert">{error}</p>}
+      {rescueInProgress && <div className="active-rescue-banner"><span><strong>Rescue in progress</strong><small>{job?.event_name} · {job?.status.replaceAll('_', ' ').toLowerCase()}</small></span><button className="simple-primary" onClick={() => navigate('/intake')} type="button">Resume rescue</button></div>}
+      {showForm ? <form className="event-edit-form" onSubmit={(event) => void saveEvent(event)}>
+        <div className="event-edit-header"><h2>{editing ? 'Edit event' : 'New event'}</h2><button className="simple-secondary" onClick={() => setShowForm(false)} type="button">Cancel</button></div>
+        <div className="event-edit-grid">
+          <label>Event name<input required value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+          <label>Venue<input required value={draft.venue} onChange={(event) => setDraft({ ...draft, venue: event.target.value })} /></label>
+          <label>Person in charge · phone<input required value={draft.contact} onChange={(event) => setDraft({ ...draft, contact: event.target.value })} placeholder="Name · mobile number" /></label>
+          <label className="event-location-field">Pickup address<input required value={draft.pickup_location} onChange={(event) => setDraft({ ...draft, pickup_location: event.target.value })} placeholder="Building, entrance, loading bay" /></label>
+          <button className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />Use device location</button>
+        </div>
+        {locationStatus && <p className="location-status" role="status">{locationStatus}</p>}
+        {coordinates && <p className="location-status">Coordinates: {coordinates.latitude.toFixed(5)}, {coordinates.longitude.toFixed(5)} · optional context</p>}
+        <div className="event-menu-tools">
+          <div><strong>Menu</strong><small>Optional. Small events can use Quick rescue without a saved menu.</small></div>
+          <input ref={menuInput} accept=".csv,.pdf,.docx,image/*" className="visually-hidden" onChange={(event) => void extractMenu(event)} type="file" />
+          <button className="simple-secondary" disabled={busy} onClick={() => menuInput.current?.click()} type="button"><Upload size={16} />{busy ? 'Reading…' : menuItems.length ? 'Replace menu' : 'Upload menu'}</button>
+        </div>
+        {menuItems.length > 0 && <div className="event-menu-preview">
+          {menuItems.map((item, index) => <label key={item.id}><input checked={item.confirmed} onChange={(event) => {
+            setMenuConfirmed(false)
+            setMenuItems((current) => current.map((menuItem, menuIndex) => menuIndex === index ? { ...menuItem, confirmed: event.target.checked } : menuItem))
+          }} type="checkbox" /><span>{item.name}</span><small>{item.allergens.join(', ') || 'No allergens listed'}</small></label>)}
+          <button className="event-remove-menu" onClick={() => { setMenuItems([]); setMenuConfirmed(false) }} type="button"><Trash2 size={14} />Remove menu</button>
+          <label className="event-menu-confirm"><input checked={menuConfirmed} onChange={(event) => {
+            setMenuConfirmed(event.target.checked)
+            setMenuItems((current) => current.map((item) => ({ ...item, confirmed: event.target.checked })))
+          }} type="checkbox" />I confirm menu and dietary details</label>
+        </div>}
+        <div className="event-edit-actions"><button className="simple-primary" disabled={busy} type="submit">{busy ? 'Saving…' : editing ? 'Save changes' : 'Save event'}</button></div>
+      </form> : <>
+        <div className="event-hub-actions">
+          <button className="quick-rescue-entry" onClick={() => void startIntake(undefined, true)} type="button"><Route size={19} /><span><strong>Quick rescue</strong><small>No event card or menu needed</small></span></button>
+          <span className="event-count">{events.length} saved event{events.length === 1 ? '' : 's'}</span>
+        </div>
+        {events.length ? <div className="event-hub-list">{events.map((event) => <article className="event-hub-item" key={event.id}>
+          <div className="event-hub-item-main"><CalendarDays size={18} /><div><h2>{event.name}</h2><p>{event.type} · {event.venue}</p><small>{new Date(event.start).toLocaleString()} · {event.menu_items.length ? `${event.menu_items.length} menu items` : 'No menu'}</small><small><MapPin size={13} />{event.pickup_location || event.venue} · {event.contact}</small></div></div>
+          <div className="event-hub-item-actions">
+            <button aria-label={`Edit ${event.name}`} className="icon-action" onClick={() => beginEdit(event)} title="Edit event" type="button"><Pencil size={16} /></button>
+            <button aria-label={`Delete ${event.name}`} className="icon-action danger-action" disabled={busy} onClick={() => void remove(event)} title="Delete event" type="button"><Trash2 size={16} /></button>
+            {event.menu_items.length > 0
+              ? <button className="simple-primary" onClick={() => void startIntake(event)} type="button"><Camera size={16} />Menu intake</button>
+              : <button className="simple-primary" onClick={() => void startIntake(event, true)} type="button"><Route size={16} />Quick rescue</button>}
+          </div>
+        </article>)}</div> : <div className="event-hub-empty"><CalendarDays size={26} /><p>No saved events yet</p><span>Create an event, or start a quick rescue for a small event.</span></div>}
+      </>}
+    </main>
+  </div>
+}

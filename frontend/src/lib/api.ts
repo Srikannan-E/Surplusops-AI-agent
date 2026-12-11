@@ -38,6 +38,19 @@ export function getCompostVerificationCode(batchId: string) {
   return request<{ verification_code: string }>(`/api/jobs/${encodeURIComponent(batchId)}/compost-credentials`, { cache: 'no-store' })
 }
 
+export function getAIHealth() {
+  return request<{
+    status: 'live' | 'fallback'
+    provider: string
+    provider_order: string[]
+    configured_models: Record<string, string | null>
+    last_latency_ms: number
+    last_model: string
+    cache_enabled: boolean
+    nvidia_rate_limit_rpm: number
+  }>('/api/ai/health')
+}
+
 export function getHealth() {
   return request<{ status: string; mode: string }>('/api/health')
 }
@@ -51,7 +64,7 @@ export function getFoodEvents() {
 }
 
 export function extractEventMenu(payload: { text?: string; filename: string; content_type: string; file_base64?: string }) {
-  return request<{ items: FoodEvent['menu_items']; model: { provider: string; fallback: boolean } }>('/api/events/extract', {
+  return request<{ items: FoodEvent['menu_items']; model: { provider: string; fallback: boolean; reason?: string } }>('/api/events/extract', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
@@ -59,6 +72,14 @@ export function extractEventMenu(payload: { text?: string; filename: string; con
 
 export function createFoodEvent(payload: FoodEvent) {
   return request<FoodEvent>('/api/events', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function updateFoodEvent(eventId: string, payload: FoodEvent) {
+  return request<FoodEvent>(`/api/events/${encodeURIComponent(eventId)}`, { method: 'PUT', body: JSON.stringify(payload) })
+}
+
+export function deleteFoodEvent(eventId: string) {
+  return request<{ deleted: boolean; event_id: string }>(`/api/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' })
 }
 
 export function selectFoodEvent(eventId: string) {

@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import { Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle, Landmark, HeartHandshake } from 'lucide-react'
 import {
   analyzeEventLeftovers,
   createFoodEvent,
+  deleteFoodEvent,
   getCompostVerificationCode,
+  getRecipientHandoverDetails,
   extractEventMenu,
   getApiBase,
   getFoodEvents,
+  getJob,
+  getAIHealth,
   selectFoodEvent,
 } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
@@ -96,11 +101,25 @@ function HallContextLink({ event }: { event: FoodEvent }) {
 }
 
 function ConsoleHeader({ job, reconnecting, onDemo }: { job: DemoJob; reconnecting: boolean; onDemo: () => void }) {
+  const [aiLabel, setAiLabel] = useState('AI: fallback')
+  useEffect(() => {
+    let active = true
+    void getAIHealth().then((health) => {
+      if (!active) return
+      if (health.status === 'live') {
+        setAiLabel(`AI: live (${health.provider === 'nvidia' ? 'NVIDIA' : 'Gemini'})`)
+      } else {
+        setAiLabel('AI: fallback')
+      }
+    }).catch(() => { if (active) setAiLabel('AI: fallback') })
+    return () => { active = false }
+  }, [])
   return <header className="simple-header">
     <a className="simple-brand" href="/" aria-label="SurplusOps home">SurplusOps</a>
     <div className="simple-header-actions">
       {reconnecting && <span className="simple-reconnect" role="status">Reconnecting</span>}
       {job.clock_speed === 60 && <span className="simple-speed" role="status">Sped up</span>}
+      <span className="ai-health-badge" role="status">{aiLabel}</span>
       <button className="simple-secondary" onClick={onDemo} type="button">Demo controls</button>
     </div>
   </header>
@@ -116,7 +135,9 @@ function IntakeStepper({ active }: { active: 'Event' | 'Photos' | 'Check' | 'Pla
 
 function StartView({ job }: { job: DemoJob }) {
   const { command, pending, refresh } = useJobSync()
+  const [quickMode] = useState(() => new URLSearchParams(window.location.search).get('quick') === '1')
   const photoInput = useRef<HTMLInputElement>(null)
+  const quickPhotoInput = useRef<HTMLInputElement>(null)
   const menuInput = useRef<HTMLInputElement>(null)
   const [events, setEvents] = useState<FoodEvent[]>([])
   const [eventsLoaded, setEventsLoaded] = useState(false)
@@ -127,12 +148,17 @@ function StartView({ job }: { job: DemoJob }) {
   const [analysis, setAnalysis] = useState<EventAnalysis | null>(null)
   const [selected, setSelected] = useState<string[]>([])
   const [looksRight, setLooksRight] = useState(false)
+  const [analysisProgress, setAnalysisProgress] = useState('')
   const [voiceNote, setVoiceNote] = useState('')
   const [listening, setListening] = useState(false)
   const recognition = useRef<SpeechRecognitionLike | null>(null)
   const [managerMode, setManagerMode] = useState(false)
   const [showNewEvent, setShowNewEvent] = useState(false)
   const [eventName, setEventName] = useState('')
+  const [eventVenue, setEventVenue] = useState('')
+  const [pickupPoint, setPickupPoint] = useState('')
+  const [pickupCoordinates, setPickupCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
+  const [locationStatus, setLocationStatus] = useState('')
   const [menuItems, setMenuItems] = useState<EventMenuItem[]>([])
   const [menuFiles, setMenuFiles] = useState<File[]>([])
   const [menuExtractionProvider, setMenuExtractionProvider] = useState('')
@@ -144,6 +170,16 @@ function StartView({ job }: { job: DemoJob }) {
   const [formError, setFormError] = useState('')
   const [headsUpSizeClass, setHeadsUpSizeClass] = useState<'none_likely' | 'small' | 'medium' | 'large'>('small')
   const [pendingEndOutcome, setPendingEndOutcome] = useState<'some_left' | 'not_sure' | null>(null)
+  const [surplusWeightKg, setSurplusWeightKg] = useState(String(job.estimated_weight_kg || 24))
+  const [quickDetails, setQuickDetails] = useState({
+    eventName: '',
+    contact: '',
+    pickupLocation: '',
+    foodDescription: '',
+    untouched: false,
+    handlingKnown: false,
+  })
+  const [quickPhotos, setQuickPhotos] = useState<File[]>([])
 
   useEffect(() => {
     let active = true
@@ -156,14 +192,21 @@ function StartView({ job }: { job: DemoJob }) {
         const requestedId = params.get('hall') ?? params.get('event_id')
         const matchingEvent = requestedId
           ? available.find((item) => item.id === requestedId) ?? null
-          : job.event_id
+          : !quickMode && job.event_id
             ? available.find((item) => item.id === job.event_id) ?? null
-            : available.length === 1 ? available[0] : null
+            : !quickMode && available.length === 1 ? available[0] : null
         if (matchingEvent) {
-          if (job.event_id !== matchingEvent.id) await selectFoodEvent(matchingEvent.id)
+          if (!quickMode && job.event_id !== matchingEvent.id) await selectFoodEvent(matchingEvent.id)
           if (active) {
             setSelectedEvent(matchingEvent)
-            setStep('photos')
+            setStep(quickMode ? 'event' : 'photos')
+            setQuickDetails((current) => ({
+              ...current,
+              eventName: matchingEvent.name,
+              contact: matchingEvent.contact,
+              pickupLocation: matchingEvent.pickup_location || matchingEvent.venue,
+              foodDescription: current.foodDescription || matchingEvent.menu_items.map((item) => item.name).join(', '),
+            }))
           }
         } else {
           setStep('event')
@@ -179,7 +222,7 @@ function StartView({ job }: { job: DemoJob }) {
       active = false
       recognition.current?.stop()
     }
-  }, [job.event_id])
+  }, [job.event_id, quickMode])
 
   const analyzePhotos = async (files: File[]) => {
     if (!selectedEvent) return
@@ -191,24 +234,45 @@ function StartView({ job }: { job: DemoJob }) {
     setAnalysis(null)
     setLooksRight(false)
     setBusy(true)
+    setAnalysisProgress(`Analyzing ${files.length} photo${files.length === 1 ? '' : 's'}…`)
     setFormError('')
     try {
-      let result: EventAnalysis | null = null
-      for (const file of files) {
+      let completed = 0
+      const results = await Promise.all(files.map(async (file, index) => {
+        setAnalysisProgress(`Analyzing photo ${index + 1} of ${files.length}…`)
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader()
           reader.onload = () => resolve(String(reader.result ?? ''))
           reader.onerror = () => reject(new Error(`Could not read ${file.name}.`))
           reader.readAsDataURL(file)
         })
-        result = await analyzeEventLeftovers(selectedEvent.id, {
+        const result = await analyzeEventLeftovers(selectedEvent.id, {
           photo_name: file.name,
           photo_base64: dataUrl.split(',')[1] ?? '',
-          served_status: 'untouched',
           voice_note: voiceNote.trim(),
+          served_status: 'untouched',
         })
+        completed += 1
+        setAnalysisProgress(completed === files.length
+          ? 'Combining results and preparing chef review…'
+          : `Processed ${completed} of ${files.length} photos…`)
+        return result
+      }))
+      if (!results.length) throw new Error('Choose at least one leftover photo.')
+      const currentJob = await getJob(job.batch_id)
+      const observations = currentJob.observations ?? []
+      const matched = new Set(observations.filter((item) => item.detected).map((item) => item.menu_item))
+      const result: EventAnalysis = {
+        observations,
+        unmatched: currentJob.unmatched ?? [],
+        menu_items_not_seen: selectedEvent.menu_items.map((item) => item.name).filter((name) => !matched.has(name)),
+        approved_items: currentJob.approved_items ?? [],
+        compost_only: currentJob.compost_only ?? [],
+        model: {
+          provider: [...new Set(results.map((item) => item.model.provider))].join(', '),
+          fallback: results.some((item) => item.model.fallback),
+        },
       }
-      if (!result) throw new Error('Choose at least one leftover photo.')
       setAnalysis(result)
       setSelected(result.approved_items)
       setStep('check')
@@ -276,8 +340,7 @@ function StartView({ job }: { job: DemoJob }) {
     setBusy(true)
     setMenuError('')
     try {
-      const extracted: Array<Awaited<ReturnType<typeof extractEventMenu>>> = []
-      for (const file of files) {
+      const extracted = await Promise.all(files.map(async (file) => {
         const extension = file.name.split('.').pop()?.toLowerCase()
         const contentType = file.type || (
           extension === 'pdf' ? 'application/pdf'
@@ -297,13 +360,13 @@ function StartView({ job }: { job: DemoJob }) {
           })
           fileBase64 = dataUrl.split(',')[1] ?? ''
         }
-        extracted.push(await extractEventMenu({
+        return extractEventMenu({
           text,
           filename: file.name,
           content_type: contentType,
           file_base64: fileBase64,
-        }))
-      }
+        })
+      }))
       const uniqueItems = new Map<string, EventMenuItem>()
       extracted.flatMap((result) => result.items).forEach((item) => {
         const key = item.name.trim().toLocaleLowerCase()
@@ -316,8 +379,9 @@ function StartView({ job }: { job: DemoJob }) {
       setMenuExtractionFallback(extracted.some((result) => result.model.fallback))
       if (!items.length) {
         const imageOnly = files.every((file) => file.type.startsWith('image/'))
+        const providerReason = [...new Set(extracted.map((result) => result.model.reason).filter(Boolean))].join('; ')
         setMenuError(imageOnly
-          ? 'No dishes were found in these images. Image menu reading needs GEMINI_API_KEY; otherwise upload a text-based PDF/Word menu.'
+          ? `No dishes were extracted from these images.${providerReason ? ` Provider status: ${providerReason}.` : ''} Try again shortly or type the menu details.`
           : 'No dishes were found. Try a clearer menu file or add a short voice note.')
       }
     } catch (cause) {
@@ -353,7 +417,10 @@ function StartView({ job }: { job: DemoJob }) {
         id: `event-${crypto.randomUUID()}`,
         name: eventName.trim() || 'Event menu',
         type: 'Event menu',
-        venue: 'Venue details to confirm',
+        venue: eventVenue.trim() || 'Venue details to confirm',
+        pickup_location: pickupPoint.trim() || eventVenue.trim() || 'Venue details to confirm',
+        location_latitude: pickupCoordinates?.latitude ?? null,
+        location_longitude: pickupCoordinates?.longitude ?? null,
         start: now.toISOString(),
         end: new Date(now.getTime() + 4 * 60 * 60_000).toISOString(),
         guest_count: 1,
@@ -384,6 +451,22 @@ function StartView({ job }: { job: DemoJob }) {
     }
   }
 
+  const capturePickupCoordinates = () => {
+    if (!navigator.geolocation) {
+      setLocationStatus('Device location is unavailable. Enter the pickup point manually.')
+      return
+    }
+    setLocationStatus('Requesting device location permission…')
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setPickupCoordinates({ latitude: coords.latitude, longitude: coords.longitude })
+        setLocationStatus('Coordinates captured. Confirm the pickup point address below.')
+      },
+      () => setLocationStatus('Could not access device location. Enter the pickup point manually.'),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+    )
+  }
+
   const chooseEvent = async (event: FoodEvent) => {
     setBusy(true)
     try {
@@ -399,9 +482,29 @@ function StartView({ job }: { job: DemoJob }) {
     }
   }
 
+  const removeEvent = async (event: FoodEvent) => {
+    if (!window.confirm(`Delete the saved menu “${event.name}”?`)) return
+    setBusy(true)
+    setMenuError('')
+    try {
+      await deleteFoodEvent(event.id)
+      setEvents((current) => current.filter((saved) => saved.id !== event.id))
+      if (managerSelectedEvent?.id === event.id) setManagerSelectedEvent(null)
+    } catch (cause) {
+      setMenuError(cause instanceof Error ? cause.message : 'Could not delete this menu.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const submit = async () => {
     if (!selected.length || !looksRight || !analysis || !selectedEvent) {
       setFormError(!looksRight ? 'Confirm the proposed dishes before continuing.' : 'No menu dishes were identified. Retake the photo or route to compost.')
+      return
+    }
+    const confirmedWeight = Number(surplusWeightKg)
+    if (!Number.isFinite(confirmedWeight) || confirmedWeight <= 0) {
+      setFormError('Enter an estimated surplus weight greater than zero.')
       return
     }
     try {
@@ -413,11 +516,98 @@ function StartView({ job }: { job: DemoJob }) {
         photo_name: photos.map((photo) => photo.name).join(', ') || 'leftover-photo',
         untouched_confirmed: true,
         handling_history_confirmed: true,
-        estimated_weight_kg: job.estimated_weight_kg,
+        estimated_weight_kg: confirmedWeight,
       })
     } catch (cause) {
       setFormError(cause instanceof Error ? cause.message : 'The rescue could not be started.')
     }
+  }
+
+  const submitVoiceIntake = async () => {
+    if (!selectedEvent) return
+    const description = voiceNote.trim()
+    if (!description) {
+      setFormError('Add a description or use voice input before starting the rescue.')
+      return
+    }
+    const confirmedWeight = Number(surplusWeightKg)
+    if (!Number.isFinite(confirmedWeight) || confirmedWeight <= 0) {
+      setFormError('Enter the approximate leftover weight greater than zero.')
+      return
+    }
+    const normalizedDescription = description.toLocaleLowerCase()
+    const voiceDishes = selectedEvent.menu_items
+      .map((item) => item.name)
+      .filter((name) => normalizedDescription.includes(name.toLocaleLowerCase()))
+    if (!voiceDishes.length) {
+      setFormError('Name at least one dish from the saved event menu in the description.')
+      return
+    }
+    try {
+      if (job.event_id && job.end_of_service_outcome !== 'some_left') {
+        await command('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'some_left' })
+      }
+      await command('CHEF_CONFIRMED', 'chef', {
+        dishes: voiceDishes,
+        photo_name: 'voice-description',
+        untouched_confirmed: true,
+        handling_history_confirmed: true,
+        estimated_weight_kg: confirmedWeight,
+        voice_note: description,
+      })
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : 'Could not start the rescue from the voice description.')
+    }
+  }
+
+  const submitQuickRescue = async () => {
+    const foodDescription = quickDetails.foodDescription.trim()
+    const dishes = [foodDescription.slice(0, 160)]
+    const weight = Number(surplusWeightKg)
+    if (!quickDetails.eventName.trim() || !quickDetails.contact.trim()
+      || !quickDetails.pickupLocation.trim() || !foodDescription) {
+      setFormError('Enter the event and venue, PIC contact, pickup address, and food details before continuing.')
+      return
+    }
+    if (!Number.isFinite(weight) || weight <= 0) {
+      setFormError('Enter an approximate surplus weight greater than zero.')
+      return
+    }
+    try {
+      await command('CHEF_CONFIRMED', 'chef', {
+        quick_rescue: true,
+        dishes,
+        photo_name: quickPhotos.map((photo) => photo.name).join(', ') || 'quick-rescue-no-menu',
+        photo_names: quickPhotos.map((photo) => photo.name),
+        untouched_confirmed: quickDetails.untouched,
+        handling_history_confirmed: quickDetails.handlingKnown,
+        estimated_weight_kg: weight,
+        event_name: quickDetails.eventName.trim(),
+        venue_name: quickDetails.eventName.trim(),
+        contact: quickDetails.contact.trim(),
+        pickup_location: quickDetails.pickupLocation.trim(),
+        pickup_location_coordinates: pickupCoordinates,
+        food_description: foodDescription,
+      })
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : 'Could not start this quick rescue.')
+    }
+  }
+
+  const captureQuickLocation = () => {
+    if (!navigator.geolocation) {
+      setLocationStatus('Device location is unavailable. Enter the pickup address manually.')
+      return
+    }
+    setLocationStatus('Requesting device location permission…')
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setPickupCoordinates({ latitude: coords.latitude, longitude: coords.longitude })
+        setLocationStatus('Coordinates captured; confirm the pickup address.')
+      },
+      () => setLocationStatus('Could not access device location. Enter the pickup address manually.'),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+    )
   }
 
   const confirmNothingLeft = async () => {
@@ -455,6 +645,10 @@ function StartView({ job }: { job: DemoJob }) {
       <button className="simple-text-button" onClick={() => setManagerSelectedEvent(null)} type="button">← All menus</button>
       <h2>{managerSelectedEvent.name}</h2>
       <p>{managerSelectedEvent.venue} · {managerSelectedEvent.menu_items.length} dishes</p>
+      <p>Pickup point: {managerSelectedEvent.pickup_location || managerSelectedEvent.venue}
+        {managerSelectedEvent.location_latitude != null && managerSelectedEvent.location_longitude != null
+          ? ` · ${managerSelectedEvent.location_latitude.toFixed(5)}, ${managerSelectedEvent.location_longitude.toFixed(5)}`
+          : ''}</p>
       <HallContextLink event={managerSelectedEvent} />
       <h3>Menu for this hall</h3>
       <ul className="manager-menu-list">{managerSelectedEvent.menu_items.map((item) => <li key={item.id}>
@@ -472,6 +666,7 @@ function StartView({ job }: { job: DemoJob }) {
       <button className="simple-secondary" disabled={busy || job.heads_up_sent || job.status !== 'DRAFT'} onClick={() => void sendHeadsUp(managerSelectedEvent)} type="button">
         {job.heads_up_sent && job.event_id === managerSelectedEvent.id ? 'Heads-up sent' : 'Send Food Bank heads-up'}
       </button>
+      <button className="simple-secondary" disabled={busy} onClick={() => void removeEvent(managerSelectedEvent)} type="button"><Trash2 size={16} />Delete saved menu</button>
       <button className="simple-secondary" disabled={pending || job.event_id !== managerSelectedEvent.id || job.status !== 'DRAFT'} onClick={() => void command('REMINDER_SENT', 'organiser')} type="button">
         Send end-of-service reminder · Simulated
       </button>
@@ -484,22 +679,32 @@ function StartView({ job }: { job: DemoJob }) {
           <strong>{event.name}</strong><span>{event.venue}</span><small>{event.menu_items.length} dishes · View menu & hall QR</small>
         </button>
         <HallContextLink event={event} />
+        <button aria-label={`Delete ${event.name}`} className="simple-text-button event-delete-button" disabled={busy} onClick={() => void removeEvent(event)} type="button"><Trash2 size={15} />Delete</button>
       </div>)}</div> : <p className="simple-hint">No saved menus yet. Add a menu here before the next service.</p>}
       <button className="simple-primary" onClick={() => {
         setMenuFiles([])
         setMenuItems([])
+        setEventVenue('')
+        setPickupPoint('')
+        setPickupCoordinates(null)
+        setLocationStatus('')
         setMenuNote('')
         setMenuExtractionProvider('')
         setMenuExtractionFallback(false)
         setMenuConfirmed(false)
         setMenuError('')
         setShowNewEvent(true)
-      }} type="button">+ Add event menu</button>
+      }} type="button"><Plus size={18} />Add event menu</button>
     </> : <div className="new-event-form menu-upload-panel">
       <h2>{eventName || 'Add a menu'}</h2>
       <p>Upload a PDF, Word document, CSV, or up to three menu photos. We’ll draft the dishes and dietary details for a quick review.</p>
+      <label className="menu-location-field">Venue name<input value={eventVenue} onChange={(event) => setEventVenue(event.target.value)} placeholder="Hotel or venue name" /></label>
+      <label className="menu-location-field">Pickup point / loading bay<input value={pickupPoint} onChange={(event) => setPickupPoint(event.target.value)} placeholder="Building, entrance, loading bay" /></label>
+      <button className="simple-secondary" onClick={capturePickupCoordinates} type="button">Capture device coordinates</button>
+      {locationStatus && <p className="location-status" role="status">{locationStatus}</p>}
+      {pickupCoordinates && <p className="location-coordinates">Coordinates: {pickupCoordinates.latitude.toFixed(5)}, {pickupCoordinates.longitude.toFixed(5)}</p>}
       <input ref={menuInput} accept=".csv,.pdf,.docx,image/*" className="visually-hidden" multiple onChange={(event) => void chooseMenuFiles(event)} type="file" />
-      <button className="simple-primary" disabled={busy} onClick={() => menuInput.current?.click()} type="button">{busy ? 'Reading menu…' : menuFiles.length ? 'Replace menu files' : 'Upload menu files'}</button>
+      <button className="simple-primary" disabled={busy} onClick={() => menuInput.current?.click()} type="button">{busy ? menuFiles.length > 1 ? `Reading ${menuFiles.length} menu files in parallel…` : 'Reading menu…' : menuFiles.length ? 'Replace menu files' : 'Upload menu files'}</button>
       {menuFiles.length > 0 && <ul aria-label="Uploaded menu files" className="menu-file-list">{menuFiles.map((file) => <li key={`${file.name}-${file.size}`}>{file.name}</li>)}</ul>}
       {menuExtractionProvider && <p className="ai-source-label" role="status">
         Menu reader: {menuExtractionProvider} · {menuExtractionFallback ? 'fallback draft' : 'AI-assisted draft'}
@@ -513,7 +718,7 @@ function StartView({ job }: { job: DemoJob }) {
         </fieldset>)}
         <label className="leftover-note">Optional voice or text update<textarea className="menu-note" onChange={(event) => setMenuNote(event.target.value)} placeholder="For example: all dishes are halal; the biryani contains nuts." rows={2} value={menuNote} /></label>
         <div className="intake-actions">
-          <button className="simple-secondary" disabled={busy} onClick={() => startVoiceNote((transcript) => setMenuNote((current) => `${current} ${transcript}`.trim()))} type="button">{listening ? 'Listening…' : 'Speak update'}</button>
+          <button className="simple-secondary" disabled={busy} onClick={() => listening ? recognition.current?.stop() : startVoiceNote((transcript) => setMenuNote((current) => `${current} ${transcript}`.trim()))} type="button">{listening ? 'Stop listening' : 'Speak update'}</button>
           <button className="simple-secondary" disabled={busy} onClick={() => void extractMenuFiles(menuFiles, menuNote)} type="button">Apply update</button>
         </div>
         <label className="menu-confirm-row"><input checked={menuConfirmed} onChange={(event) => setMenuConfirmed(event.target.checked)} type="checkbox" /> I confirm these dishes and venue-declared allergens/halal details.</label>
@@ -524,7 +729,7 @@ function StartView({ job }: { job: DemoJob }) {
     {formError && <p className="simple-error" role="alert">{formError}</p>}
   </section>
 
-  const quickView = <section className="simple-intake">
+  const quickView = <section className="simple-intake chef-intake">
       {!selectedEvent && <div className="simple-intake-title"><p className="simple-eyebrow">HALL MENU</p><h1>{eventsLoaded ? 'Choose this hall’s menu' : 'Loading hall menu…'}</h1><p>Scan the hall QR code next time to skip this step.</p></div>}
       {selectedEvent && <div className="simple-intake-title"><p className="simple-eyebrow">CHEF INTAKE · {selectedEvent.venue}</p><h1>Food left over?</h1><p>Add one to three photos. A short description or voice note is optional.</p></div>}
       {!selectedEvent && events.length > 0 && <div className="event-list">{events.map((event) => <button className="event-card" disabled={busy} key={event.id} onClick={() => void chooseEvent(event)} type="button">
@@ -537,7 +742,7 @@ function StartView({ job }: { job: DemoJob }) {
         <button className="simple-primary photo-button" disabled={busy} onClick={() => {
           setPendingEndOutcome('some_left')
           photoInput.current?.click()
-        }} type="button">{busy ? 'Checking the photos…' : 'Some left — add photos'}</button>
+        }} type="button"><Camera size={18} />{busy ? photos.length > 1 ? ` Checking ${photos.length} photos…` : ' Checking photo…' : ' Photo intake'}</button>
         <button className="simple-secondary" disabled={busy} onClick={() => {
           setPendingEndOutcome('not_sure')
           photoInput.current?.click()
@@ -545,8 +750,13 @@ function StartView({ job }: { job: DemoJob }) {
       </div>}
       {selectedEvent && <>
         {photos.length > 0 && <p className="simple-hint">{photos.length} leftover photo{photos.length === 1 ? '' : 's'} selected</p>}
+      {analysisProgress && <p className="simple-processing-status" role="status"><span className="simple-processing-spinner" aria-hidden="true" />{analysisProgress}</p>}
         <label className="leftover-note" htmlFor="voice-note">Short description (optional)<textarea id="voice-note" placeholder="For example: three full biryani trays, kept hot in the kitchen." rows={2} value={voiceNote} onChange={(event) => setVoiceNote(event.target.value)} /></label>
-        <button className="simple-secondary" disabled={listening} onClick={() => startVoiceNote()} type="button">{listening ? 'Listening…' : 'Add description by voice'}</button>
+        <label className="surplus-weight-field voice-weight-field">Approximate leftover weight (kg)
+          <input aria-label="Voice intake approximate weight in kilograms" inputMode="decimal" min="0.1" max="5000" step="0.1" type="number" value={surplusWeightKg} onChange={(event) => setSurplusWeightKg(event.target.value)} />
+        </label>
+        <button className="simple-secondary voice-action-button" onClick={() => listening ? recognition.current?.stop() : startVoiceNote()} type="button"><Mic size={18} />{listening ? ' Stop listening' : ' Voice description'}</button>
+        <button className="simple-primary" disabled={pending || !voiceNote.trim()} onClick={() => void submitVoiceIntake()} type="button"><Route size={18} />{pending ? ' Starting rescue…' : ' Start rescue'}</button>
       </>}
       {formError && <p className="simple-error" role="alert">{formError}</p>}
       {!eventsLoaded && <p role="status">Connecting to the venue menu…</p>}
@@ -562,13 +772,16 @@ function StartView({ job }: { job: DemoJob }) {
       </div>
       {analysis.unmatched.length > 0 && <p className="simple-safety-note">Couldn’t match: {analysis.unmatched.join(', ')}. These won’t be offered.</p>}
       {analysis.model.fallback && <p className="simple-hint">Photo check is a draft. Please verify what you see.</p>}
+      <label className="surplus-weight-field">Approximate leftover weight (kg)
+        <input aria-label="Approximate leftover weight in kilograms" inputMode="decimal" min="0.1" max="5000" step="0.1" type="number" value={surplusWeightKg} onChange={(event) => setSurplusWeightKg(event.target.value)} />
+      </label>
       {!looksRight ? <>
         <button className="simple-primary" disabled={selected.length === 0} onClick={() => setLooksRight(true)} type="button">Looks right</button>
         <button className="simple-secondary" onClick={() => { setAnalysis(null); setStep('photos'); setFormError('') }} type="button">Retake photo</button>
       </> : <>
         <p className="safety-confirm-copy">Only food kept in the back-of-house and never served can go to people.</p>
         <p className="safety-confirm-copy">Confirm 100% untouched, back-of-house food with known handling history. Anything uncertain goes to compost.</p>
-        <button className="simple-primary" disabled={pending || selected.length === 0} onClick={() => void submit()} type="button">{pending ? 'Finding a safe home…' : 'Confirm and find a home'}</button>
+        <button className="simple-primary" disabled={pending || selected.length === 0} onClick={() => void submit()} type="button">{pending ? 'Checking weather and safe options…' : 'Confirm and find a home'}</button>
         <button className="simple-secondary" disabled={pending} onClick={() => void (async () => {
           try {
             if (job.event_id && job.end_of_service_outcome !== 'not_sure') {
@@ -579,7 +792,7 @@ function StartView({ job }: { job: DemoJob }) {
               photo_name: photos.map((photo) => photo.name).join(', ') || 'leftover-photo',
               untouched_confirmed: false,
               handling_history_confirmed: false,
-              estimated_weight_kg: job.estimated_weight_kg,
+              estimated_weight_kg: Number(surplusWeightKg),
             })
           } catch (cause) {
             setFormError(cause instanceof Error ? cause.message : 'Could not route uncertain food safely.')
@@ -589,14 +802,41 @@ function StartView({ job }: { job: DemoJob }) {
       {formError && <p className="simple-error" role="alert">{formError}</p>}
     </section> : null;
 
+  const quickRescueView = <section className="quick-rescue-form">
+    <div className="simple-intake-title"><p className="simple-eyebrow">NO MENU REQUIRED</p><h1>Quick rescue</h1><p>Enter the event and food details. A person confirms safety; the agent only routes eligible food.</p></div>
+    <div className="quick-rescue-fields">
+      <label>Event and venue<input value={quickDetails.eventName} onChange={(event) => setQuickDetails({ ...quickDetails, eventName: event.target.value })} placeholder="Small gathering · Community hall" /></label>
+      <label>PIC contact / mobile<input value={quickDetails.contact} onChange={(event) => setQuickDetails({ ...quickDetails, contact: event.target.value })} placeholder="Name · mobile number" /></label>
+      <label>Pickup address<input value={quickDetails.pickupLocation} onChange={(event) => setQuickDetails({ ...quickDetails, pickupLocation: event.target.value })} /></label>
+      <button className="simple-secondary" onClick={captureQuickLocation} type="button"><MapPin size={16} />Use device location</button>
+      {pickupCoordinates && <small className="location-status">Coordinates captured: {pickupCoordinates.latitude.toFixed(5)}, {pickupCoordinates.longitude.toFixed(5)}</small>}
+      {locationStatus && <small className="location-status" role="status">{locationStatus}</small>}
+      <input ref={quickPhotoInput} accept="image/*" capture="environment" className="visually-hidden" multiple onChange={(event) => {
+        const selectedPhotos = Array.from(event.currentTarget.files ?? [])
+        setQuickPhotos((current) => [...current, ...selectedPhotos].slice(0, 3))
+        event.currentTarget.value = ''
+      }} type="file" />
+      <button className="simple-secondary" disabled={quickPhotos.length >= 3} onClick={() => quickPhotoInput.current?.click()} type="button"><Camera size={16} />{quickPhotos.length ? `Add food photo (${quickPhotos.length}/3)` : 'Add food photo'}</button>
+      {quickPhotos.length > 0 && <small className="location-status">{quickPhotos.map((photo) => photo.name).join(' · ')}</small>}
+      <label className="quick-food-description">Food details · type or voice<textarea rows={2} placeholder="For example: three untouched trays of biryani, kept hot in the kitchen" value={quickDetails.foodDescription} onChange={(event) => setQuickDetails({ ...quickDetails, foodDescription: event.target.value })} /></label>
+      <button className="simple-secondary" onClick={() => listening ? recognition.current?.stop() : startVoiceNote((transcript) => setQuickDetails((current) => ({ ...current, foodDescription: `${current.foodDescription} ${transcript}`.trim() })))} type="button"><Mic size={16} />{listening ? 'Stop voice note' : 'Add voice note'}</button>
+      <label>Approximate total weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(event) => setSurplusWeightKg(event.target.value)} /></label>
+    </div>
+    <div className="quick-safety-checks">
+      <label><input checked={quickDetails.untouched} onChange={(event) => setQuickDetails({ ...quickDetails, untouched: event.target.checked })} type="checkbox" />I confirm this food is untouched and never served</label>
+      <label><input checked={quickDetails.handlingKnown} onChange={(event) => setQuickDetails({ ...quickDetails, handlingKnown: event.target.checked })} type="checkbox" />I know the food’s handling and temperature history</label>
+    </div>
+    <p className="simple-hint">If either safety confirmation is not true, the system routes the food away from people.</p>
+    <button className="simple-primary" disabled={pending} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />{pending ? 'Starting…' : 'Start rescue ladder'}</button>
+    {formError && <p className="simple-error" role="alert">{formError}</p>}
+  </section>
+
   return <main className="simple-main start-view">
     <div className="frontline-tools">
       {selectedEvent && !managerMode && <span className="event-context">Menu loaded · {selectedEvent.name}</span>}
-      <button className="simple-text-button" onClick={() => setManagerMode((active) => !active)} type="button">
-        {managerMode ? 'Back to chef intake' : 'Dish library setup'}
-      </button>
+      <a className="simple-text-button admin-mode-button" href="/">{quickMode ? '← Events' : <><Settings size={16} />Event setup</>}</a>
     </div>
-    {managerMode ? managerView : step === 'check' ? verifyView : quickView}
+    {quickMode ? quickRescueView : managerMode ? managerView : step === 'check' ? verifyView : quickView}
   </main>
 }
 
@@ -740,6 +980,55 @@ function AllocationPanel({ job }: { job: DemoJob }) {
   </section>
 }
 
+function ProcessLadder({ job }: { job: DemoJob }) {
+    const has = (types: string[]) => job.events.some((event) => types.includes(event.type))
+    const responseFrom = (matcher: RegExp) => job.events.some((event) =>
+      ['OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED'].includes(event.type)
+      && matcher.test(String(event.payload.recipient ?? '')),
+    )
+    const sealed = job.status === 'SEALED' || has(['AUDIT_SEALED'])
+    const noSurplus = job.outcome === 'no_surplus'
+    const chefDone = has(['CHEF_CONFIRMED', 'SURPLUS_CONFIRMED']) || noSurplus
+    const charityChosen = job.selected_recipient.toLowerCase().includes('charity')
+    const compostStarted = job.status === 'COMPOST_REQUESTED' || has(['COMPOST_REQUESTED'])
+    const compostDone = has(['COMPOST_CONFIRMED'])
+    const humanStarted = has(['ESCALATED', 'HUMAN_TAKEOVER'])
+    const humanDone = job.status === 'HUMAN_TAKEOVER' || has(['HUMAN_TAKEOVER'])
+    const activeStage = humanStarted && !humanDone ? 7
+      : job.status === 'DRAFT'
+      ? job.event_id ? 2 : 0
+      : job.status === 'OFFERING' ? (job.current_tier === 2 ? 4 : 3)
+        : ['ACCEPTED', 'PICKED_UP'].includes(job.status) ? 5
+          : job.status === 'COMPOST_REQUESTED' ? 6
+            : job.status === 'HUMAN_TAKEOVER' ? 7
+              : job.status === 'SEALED' ? 8 : 2
+    const stages = [
+      { label: 'Event menu', detail: 'Menu saved and selected', done: Boolean(job.event_id), needed: true },
+      { label: 'Heads-up', detail: job.heads_up_sent ? 'Estimate sent to Food Bank' : 'Optional before service', done: Boolean(job.heads_up_sent) || noSurplus, needed: Boolean(job.heads_up_sent) },
+      { label: 'Chef confirmation', detail: noSurplus ? 'No surplus; slot released' : chefDone ? `${job.estimated_weight_kg} kg confirmed` : job.end_of_service_outcome ? 'Awaiting photo review and confirmation' : 'End-of-service check pending', done: chefDone, needed: true },
+      { label: 'Food Bank', detail: responseFrom(/food bank/i) ? 'Response recorded' : job.current_tier === 1 ? 'Offer sent; waiting for response' : 'First recipient rung', done: responseFrom(/food bank/i), needed: !noSurplus },
+      { label: 'Charity', detail: responseFrom(/charity/i) ? 'Response recorded' : job.current_tier === 2 ? 'Offer sent; waiting for response' : 'Used if Food Bank declines', done: responseFrom(/charity/i), needed: charityChosen || job.current_tier === 2 || responseFrom(/charity/i) },
+      { label: 'Pickup and delivery', detail: has(['DELIVERY_CONFIRMED']) ? 'Handover complete' : has(['PICKUP_CONFIRMED']) ? 'Picked up; awaiting delivery' : 'After a recipient accepts', done: has(['DELIVERY_CONFIRMED']), needed: has(['COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED']) || ['ACCEPTED', 'PICKED_UP'].includes(job.status) },
+      { label: 'Compost', detail: compostDone ? 'Collection confirmed' : compostStarted ? job.compost_scheduled_at ? `Scheduled ${new Date(job.compost_scheduled_at).toLocaleString()}` : job.compost_booking_status === 'accepted' ? 'Accepted; awaiting scheduled time' : 'Booking requested; awaiting acceptance' : 'Last-resort booking', done: compostDone, needed: compostStarted },
+      { label: 'Person', detail: humanDone ? 'Human takeover recorded' : humanStarted ? 'Alert raised; takeover available' : 'Escalation rung', done: humanDone, needed: humanStarted },
+      { label: 'Hotel record', detail: sealed ? 'Record sealed' : 'Sealed when the route completes', done: sealed, needed: true },
+    ]
+    return <section aria-label="Full process ladder" className="process-ladder-panel">
+      <h2>Full process</h2>
+      <ol className="process-ladder">{stages.map((stage, index) => {
+        const state = stage.done ? 'done'
+          : index === activeStage ? 'current'
+            : !stage.needed && sealed ? 'not-needed'
+              : index < activeStage ? 'not-needed' : 'waiting'
+        return <li className={`process-ladder-step process-${state}`} key={stage.label}>
+          <span aria-hidden="true" className="process-marker">{state === 'done' ? '✓' : state === 'not-needed' ? '–' : index + 1}</span>
+          <div><strong>{stage.label}</strong><small>{stage.detail}</small></div>
+          <span className="process-state-label">{state === 'done' ? 'Done' : state === 'current' ? 'Now' : state === 'not-needed' ? 'Not needed' : 'Waiting'}</span>
+        </li>
+      })}</ol>
+    </section>
+  }
+
 function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) {
   const [tab, setTab] = useState<'Timeline' | 'Checks' | 'Record' | 'Allocations'>('Timeline')
   const hasAllocs = (job.allocations?.length ?? 0) > 0
@@ -790,7 +1079,9 @@ function WorkingView({ job }: { job: DemoJob }) {
   const { command, pending } = useJobSync()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [compostCredentials, setCompostCredentials] = useState<{ batchId: string; code?: string; error?: string } | null>(null)
+  const [recipientCredentials, setRecipientCredentials] = useState<{ batchId: string; code?: string; error?: string } | null>(null)
   const compostRequested = job.status === 'COMPOST_REQUESTED'
+  const handoverReady = ['ACCEPTED', 'PICKED_UP'].includes(job.status)
   useEffect(() => {
     if (!compostRequested) return
     let active = true
@@ -804,19 +1095,36 @@ function WorkingView({ job }: { job: DemoJob }) {
     })
     return () => { active = false }
   }, [compostRequested, job.batch_id])
+  useEffect(() => {
+    if (!handoverReady) return
+    let active = true
+    getRecipientHandoverDetails(job.batch_id).then((result) => {
+      if (active) setRecipientCredentials({ batchId: job.batch_id, code: result.pickup_code })
+    }).catch((cause: unknown) => {
+      if (active) setRecipientCredentials({
+        batchId: job.batch_id,
+        error: cause instanceof Error ? cause.message : 'Could not load the driver pickup code.',
+      })
+    })
+    return () => { active = false }
+  }, [handoverReady, job.batch_id])
   const compostCredential = compostCredentials?.batchId === job.batch_id ? compostCredentials : null
+  const recipientCredential = recipientCredentials?.batchId === job.batch_id ? recipientCredentials : null
   const remaining = useRemaining(job)
   const latest = [...job.events].reverse().find((event) => event.type !== 'SCENARIO_SELECTED')
   const earlier = getEarlierAttempts(job)
   const escalation = job.events.some((event) => event.type === 'ESCALATED')
   const isTakingOver = job.status === 'HUMAN_TAKEOVER'
   const journeyJob = isTakingOver ? { ...job, status: 'OFFERING' } : job
-  const agentEvents = job.events.filter((event) => ['TOOL_CALL', 'POLICY_BLOCK', 'FALLBACK'].includes(event.type))
+  const agentEvents = job.events.filter((event) => ['TOOL_CALL', 'PLAN_STEP', 'POLICY_BLOCK', 'FALLBACK'].includes(event.type))
+  const weatherEvent = [...agentEvents].reverse().find((event) => event.type === 'TOOL_CALL' && event.payload.name === 'get_weather')
+  const weatherOutput = weatherEvent?.payload.outputs as Record<string, unknown> | undefined
   // v2.1: allocations and residual
   const allocations = job.allocations ?? []
   const humanAllocs = allocations.filter((a) => a.recipient_id !== 'recipient-compost')
   const compostAlloc = allocations.find((a) => a.recipient_id === 'recipient-compost')
   const residualItems = job.residual_items ?? []
+  const externalTracking = job.external_tracking ?? []
   return <main className="simple-main working-view">
     <IntakeStepper active="Place" />
     <section className="working-hero">
@@ -826,6 +1134,58 @@ function WorkingView({ job }: { job: DemoJob }) {
       <p className="countdown-caption">Time left to place it safely</p>
     </section>
     <Journey job={journeyJob} />
+    <section aria-label="Pickup location" className="pickup-location-status">
+      <div><strong>Pickup location</strong><span>Shown to simulated collection partners</span></div>
+      <p>{job.pickup_location || job.venue_name}{job.pickup_location_coordinates
+        ? ` · ${job.pickup_location_coordinates.latitude.toFixed(5)}, ${job.pickup_location_coordinates.longitude.toFixed(5)} · coordinates unverified`
+        : ' · address only'}</p>
+    </section>
+    <section aria-label="Weather check" className={`weather-status${weatherEvent ? ' weather-status-checked' : ''}`}>
+      <div><strong>Weather</strong><span>Context only; it never changes the safe window.</span></div>
+      {!weatherEvent ? <p role="status">
+        {['CONFIRMED', 'OFFERING', 'ACCEPTED', 'PICKED_UP'].includes(job.status)
+          ? 'Checking live weather for this pickup location…'
+          : 'Not checked yet. It runs after chef confirmation.'}
+      </p>
+        : weatherOutput?.available === false ? <p role="status">{String(weatherOutput.message ?? 'Live conditions unavailable. No weather value was assumed.')}</p>
+          : typeof weatherOutput?.temperature_c === 'number' ? <p role="status">
+            Checked: {String(weatherOutput.conditions ?? 'Conditions available')}, {weatherOutput.temperature_c}°C
+            {weatherOutput.apparent_temperature_c != null ? ` (feels like ${weatherOutput.apparent_temperature_c}°C)` : ''}
+            {weatherOutput.relative_humidity_percent != null ? ` · humidity ${weatherOutput.relative_humidity_percent}%` : ''}
+            {weatherOutput.precipitation_mm != null ? ` · precipitation ${weatherOutput.precipitation_mm} mm` : ''}
+            {weatherOutput.wind_speed_kmh != null ? ` · wind ${weatherOutput.wind_speed_kmh} km/h` : ''}
+            {weatherOutput.source ? ` · ${String(weatherOutput.source)}` : ''}
+            {weatherOutput.checked_at ? ` · checked ${new Date(String(weatherOutput.checked_at)).toLocaleString()}` : ''}
+          </p> : <p role="status">Weather check completed; no live reading was returned.</p>}
+    </section>
+    <ProcessLadder job={job} />
+    <section className="external-tracking-panel" aria-label="Accepted service locations">
+      <div className="external-tracking-heading"><strong>Accepted & tracking</strong><span>SIMULATED</span></div>
+      {externalTracking.length ? [...externalTracking].reverse().map((item) => {
+        const Icon = item.service === 'compost' ? Recycle : item.service === 'logistics' ? Truck : item.service === 'charity' ? HeartHandshake : Landmark
+        const pickupMap = `https://maps.google.com/?q=${encodeURIComponent(item.pickup_location)}`
+        const destinationMap = `https://maps.google.com/?q=${encodeURIComponent(item.destination_location)}`
+        return <article className="external-tracking-item" key={item.service}>
+          <Icon size={18} aria-hidden="true" />
+          <div><strong>{item.name}</strong><small>{item.status === 'scheduled' ? `Scheduled ${item.scheduled_at ? new Date(item.scheduled_at).toLocaleString() : ''}` : item.status}</small></div>
+          <div className="tracking-route"><a href={pickupMap} rel="noreferrer" target="_blank"><MapPin size={13} />{item.pickup_location} · pickup map</a><a href={destinationMap} rel="noreferrer" target="_blank">→ {item.destination_location} · destination map</a></div>
+          {item.eta_min != null && <small className="tracking-eta">ETA {item.eta_min} min</small>}
+          {item.estimated_pickup_at && <small className="tracking-eta">Estimated pickup {new Date(item.estimated_pickup_at).toLocaleString()}</small>}
+        </article>
+      }) : <p className="tracking-empty">No partner request yet. A location and response will appear here when the ladder sends an offer.</p>}
+      {(() => {
+        const history = job.events.filter((event) => [
+          'OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_DECLINED', 'REPLAN',
+          'COLLECTION_DISPATCHED', 'RESCUE_PLAN_CANCELLED', 'COMPOST_REQUESTED',
+        ].includes(event.type)).slice(-8).reverse()
+        return history.length > 0 && <ol aria-label="Rescue plan history" className="rescue-plan-history">
+          {history.map((event) => <li key={`${event.id}-${event.seq}`}>
+            <time dateTime={event.ts}>{new Date(event.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
+            <span>{String(event.payload.message ?? event.payload.reason ?? event.summary)}</span>
+          </li>)}
+        </ol>
+      })()}
+    </section>
     {/* v2.1: Allocation chips */}
     {humanAllocs.length > 0 && <section className="allocation-chips" aria-label="Allocations">
       {humanAllocs.map((alloc) => <div className={`allocation-chip allocation-chip-${alloc.status.toLowerCase()}`} key={alloc.id}>
@@ -847,7 +1207,13 @@ function WorkingView({ job }: { job: DemoJob }) {
       {earlier.length > 0 && <p><strong>Earlier:</strong> {earlier.join(' · ')}</p>}
       {compostRequested && <div className="console-verification-code" aria-label="Compost collection verification">
         <strong>Compost collection code</strong>
+        {job.compost_booking_status === 'accepted' && <small>Compost booking accepted by simulated partner.</small>}
+        {job.compost_scheduled_at && <small>Collection scheduled: {new Date(job.compost_scheduled_at).toLocaleString()}</small>}
         {compostCredential?.code ? <><span>{compostCredential.code}</span><small>Share this one-time code with the compost service to confirm collection.</small></> : <p role="status">{compostCredential?.error || 'Loading the one-time collection code…'}</p>}
+      </div>}
+      {handoverReady && <div className="console-verification-code recipient-verification-code" aria-label="Driver pickup code">
+        <strong>Driver pickup code</strong>
+        {recipientCredential?.code ? <><span>{recipientCredential.code}</span><small>Share with the assigned simulated driver.</small></> : <p role="status">{recipientCredential?.error || 'Loading the one-time pickup code…'}</p>}
       </div>}
     </section>
     <section className="agent-action-list" aria-label="Agent progress">
@@ -866,7 +1232,7 @@ function WorkingView({ job }: { job: DemoJob }) {
           </div>
         </li>
       })}</ol> : <p>Preparing the event and checking safe options.</p>}
-      <p className="agent-panel-footnote">Each row shows the action, result, tool name, and run time. Partner steps are marked simulated.</p>
+      <p className="agent-panel-footnote">Latest actions, not a technical log.</p>
     </section>
     <p className="simple-fallback">If nobody can take it: Food Bank, then compost (booking — not time-raced), then a person steps in.</p>
     {escalation && !['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) && <section className="simple-alert"><span>A person has been alerted</span><button className="simple-primary" disabled={pending} onClick={() => void command('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold reached' })} type="button">Take over</button></section>}

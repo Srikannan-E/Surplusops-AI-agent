@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Literal, TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -36,6 +37,7 @@ class RescueState(TypedDict, total=False):
     food_bank_location: str
     charity_location: str
     collection_deadline: str
+    estimated_pickup_at: str
     safety_eligible: bool
     safety_reason: str
     selected_recipient: str
@@ -96,6 +98,7 @@ def offer_food_bank(state: RescueState) -> RescueState:
         response=state["food_bank_response"],
         decline_reason=state["food_bank_decline_reason"],
         ready_at=state["collection_deadline"],
+        estimated_pickup_at=state.get("estimated_pickup_at", state["collection_deadline"]),
         pickup_location=state["pickup_location"],
     )
     return {
@@ -118,6 +121,7 @@ def offer_charity(state: RescueState) -> RescueState:
         decline_reason=state["charity_decline_reason"],
         location=state["charity_location"],
         required_until=state["collection_deadline"],
+        estimated_pickup_at=state.get("estimated_pickup_at", state["collection_deadline"]),
     )
     return {
         "selected_recipient": "registered-charity",
@@ -205,6 +209,10 @@ rescue_graph = build_graph()
 
 def run_rescue(request: RescueRunRequest) -> dict:
     state: RescueState = request.model_dump()
+    if not state.get("estimated_pickup_at"):
+        state["estimated_pickup_at"] = (
+            datetime.now(timezone.utc) + timedelta(minutes=request.pickup_eta_minutes)
+        ).isoformat()
     result = rescue_graph.invoke(
         state,
         config={"configurable": {"thread_id": request.batch_id}},

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { getRecipientHandoverDetails } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
@@ -24,6 +24,18 @@ function usePortalClock(job: DemoJob | null) {
 
 function clockText(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+function defaultCollectionTime() {
+  const date = new Date(Date.now() + 60 * 60_000)
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset())
+  return date.toISOString().slice(0, 16)
+}
+
+function pickupLocationText(job: DemoJob) {
+  const coordinates = job.pickup_location_coordinates
+  if (!coordinates) return job.pickup_location || job.venue_name
+  return `${job.pickup_location || job.venue_name} · ${coordinates.latitude.toFixed(5)}, ${coordinates.longitude.toFixed(5)}`
 }
 
 function PortalFrame({ children, error, reconnecting }: { children: ReactNode; error: string; reconnecting: boolean }) {
@@ -86,6 +98,10 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
   const awaiting = job.status === 'OFFERING' && job.current_tier === targetTier
   const delivered = job.events.some((event) => event.type === 'DELIVERY_CONFIRMED')
   const accepted = ['ACCEPTED', 'PICKED_UP'].includes(job.status) && job.selected_recipient
+  const cancellationNotice = [...job.events].reverse().find((event) =>
+    event.type === 'RESCUE_PLAN_CANCELLED'
+    && (event.payload.notified_services as string[] | undefined)?.includes(targetTier === 1 ? 'uae-food-bank' : 'registered-charity'),
+  )
   const currentRecipient = targetTier === 1 ? 'Simulated Food Bank' : 'Registered charity'
   const presetAccepts = job.scenario === 'nothing_left' || job.scenario === 'happy_path'
     || ((job.scenario === 'bigger_expected' || job.scenario === 'decline_then_recover') && targetTier === 2)
@@ -123,6 +139,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
       <div className="portal-heading"><span className="step-kicker">{targetTier === 1 ? 'FOOD BANK · SIMULATED' : 'REGISTERED CHARITY · SIMULATED'}</span><h1>{accepted ? 'Offer accepted' : awaiting ? `Can you take ${job.estimated_weight_kg} kg of ${job.dishes.join(' and ')}?` : 'Waiting for an offer'}</h1><p>{job.batch_id}</p></div>
+      {cancellationNotice && <section className="portal-state-card stop-state" role="status"><h2>Rescue plan cancelled</h2><p>{String(cancellationNotice.payload.message ?? cancellationNotice.summary)}</p></section>}
       {targetTier === 1 && job.status === 'DRAFT' && job.heads_up_sent ? <section className="offer-card">
         <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>Possible surplus heads-up</strong><small>SIMULATED PARTNER · non-binding estimate</small></span><span className="offer-live">STANDBY</span></div>
         <div className="offer-data"><div><span>Event</span><strong>{job.event_name}</strong></div><div><span>Expected size</span><strong>{job.donation_intent?.size_class ?? 'Not stated'} · Estimate</strong></div></div>
@@ -130,7 +147,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
         <button className="button button-primary portal-wide" disabled={pending || job.slot_acknowledged} onClick={() => void acknowledgeHeadsUp()} type="button">{job.slot_acknowledged ? 'Standby acknowledged' : 'Acknowledge standby'}</button>
       </section> : awaiting ? <section className="offer-card">
         <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>{currentRecipient}</strong><small>Simulated partner</small></span><span className="offer-live">OFFER OPEN</span></div>
-        <div className="offer-dishes"><span>PICKUP</span><strong>Pickup by {new Date(new Date(job.server_time).getTime() + 20 * 60_000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · demo estimate</strong></div>
+        <div className="offer-dishes"><span>ESTIMATED PICKUP</span><strong>{job.estimated_pickup_at ? new Date(job.estimated_pickup_at).toLocaleString() : 'Not available yet'}</strong></div>
         <fieldset className="dish-acceptance"><legend>Choose dishes you can accept</legend>
           {job.dishes.map((dish) => <label key={dish}><input checked={selectedDishes.includes(dish)} onChange={(event) => {
             const next = event.target.checked
@@ -140,7 +157,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
           }} type="checkbox" />{dish}</label>)}
         </fieldset>
         {selectedDishes.length > 0 && selectedDishes.length < job.dishes.length && <label className="portal-field">Estimated weight for accepted dishes (kg) <span className="assumed-badge">Required for partial</span><input inputMode="decimal" min="0.1" max={job.estimated_weight_kg} step="0.1" type="number" value={acceptedWeight} onChange={(event) => setAcceptedWeight(event.target.value)} /></label>}
-        <div className="offer-data"><div><span>Allergens</span><strong>{job.allergens.join(', ') || 'None listed'}</strong></div><div><span>Halal status</span><strong>{job.halal_status}</strong></div><div><span>Time left to place it safely</span><strong className={remaining < 900 ? 'urgent-text' : ''}>{clockText(remaining)}</strong></div></div>
+        <div className="offer-data"><div><span>Pickup point</span><strong>{pickupLocationText(job)}</strong></div><div><span>Allergens</span><strong>{job.allergens.join(', ') || 'None listed'}</strong></div><div><span>Halal status</span><strong>{job.halal_status}</strong></div><div><span>Time left to place it safely</span><strong className={remaining < 900 ? 'urgent-text' : ''}>{clockText(remaining)}</strong></div></div>
         <p className="portal-caveat">Dietary details are venue-provided, not independently verified. An offer is not food-safety certification.</p>
         <div className="preset-response"><span>Story response: {presetLabel}{presetAccepts ? '' : ` · ${presetReason}`}</span><button className="text-button" disabled={pending} onClick={() => void applyPreset()} type="button">Use story response</button></div>
         <button className="button button-primary portal-wide" disabled={pending || selectedDishes.length === 0 || (selectedDishes.length !== job.dishes.length && (!acceptedWeight || Number(acceptedWeight) <= 0 || Number(acceptedWeight) > job.estimated_weight_kg))} onClick={() => void submit('OFFER_ACCEPTED')} type="button">Yes, we’ll take it{selectedDishes.length < job.dishes.length ? ' (partial)' : ''}</button>
@@ -205,7 +222,7 @@ function DriverPortalContent() {
   }
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
-      <div className="portal-heading"><span className="step-kicker">SIMULATED LOGISTICS</span><h1>Driver handover</h1><p>{job.batch_id} · {job.venue_name}</p></div>
+      <div className="portal-heading"><span className="step-kicker">SIMULATED LOGISTICS</span><h1>Driver handover</h1><p>{job.batch_id} · Pickup: {pickupLocationText(job)}</p></div>
       <section className="driver-card">
         {stopped ? <div className="stop-state driver-stop"><span className="stop-icon">STOP</span><h2>Do not collect or consume</h2><p>This job was cancelled or diverted from human consumption. Follow the updated command-console status.</p></div>
           : delivered ? <div className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Handover complete</h2><p>Delivery PIN recorded. Physical handover is locked.</p></div>
@@ -228,16 +245,68 @@ function ComposterPortalContent() {
   const { job, loading, error, reconnecting, command, pending } = useJobSync()
   const [verificationCode, setVerificationCode] = useState('')
   const [formError, setFormError] = useState('')
+  const [scheduledLocal, setScheduledLocal] = useState(defaultCollectionTime)
   const confirmed = job?.events.some((event) => event.type === 'COMPOST_CONFIRMED') ?? false
   if (loading || !job) return <PortalFrame error={error} reconnecting={reconnecting}><PortalLoading title="Composter portal" /></PortalFrame>
   const requested = job.status === 'COMPOST_REQUESTED'
+  const accepted = job.compost_booking_status === 'accepted'
+  const scheduledAt = job.compost_scheduled_at
+  const acceptBooking = async () => {
+    setFormError('')
+    try {
+      await command('COMPOST_ACCEPTED', 'composter')
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : 'Could not accept this booking.')
+    }
+  }
+  const scheduleCollection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setFormError('')
+    try {
+      await command('COMPOST_SCHEDULED', 'composter', { scheduled_at: new Date(scheduledLocal).toISOString() })
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : 'Could not schedule collection.')
+    }
+  }
+  const confirmCollection = async () => {
+    setFormError('')
+    try {
+      await command('COMPOST_CONFIRMED', 'composter', { verification_code: verificationCode })
+      setVerificationCode('')
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : 'Collection code verification failed.')
+    }
+  }
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
-      <div className="portal-heading"><span className="step-kicker">ORGANIC WASTE FALLBACK</span><h1>{requested ? 'Confirm collection' : 'Compost portal'}</h1><p>{job.batch_id}</p></div>
-      {requested ? <section className="offer-card compost-card"><div className="offer-partner"><span className="partner-avatar">♻</span><span><strong>Simulated compost collection</strong><small>Simulated partner</small></span><span className="offer-live">BOOKING REQUESTED</span></div><div className="offer-dishes"><span>FOOD STREAM</span><strong>{job.dishes.join(' and ')}</strong></div><div className="offer-data"><div><span>Estimated weight</span><strong>{job.estimated_weight_kg} kg</strong></div><div><span>Collection point</span><strong>{job.pickup_location}</strong></div><div><span>Request reference</span><strong>{job.batch_id}</strong></div></div><p className="portal-caveat">Ask the kitchen for the one-time collection code shown on their console. Enter it to confirm pickup.</p><label className="portal-field">Kitchen collection code<input autoComplete="off" inputMode="numeric" maxLength={6} value={verificationCode} onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label><button className="button button-primary portal-wide" disabled={pending || verificationCode.length !== 6} onClick={() => {
-        setFormError('')
-        void command('COMPOST_CONFIRMED', 'composter', { verification_code: verificationCode }).then(() => setVerificationCode('')).catch((cause: unknown) => setFormError(cause instanceof Error ? cause.message : 'Collection code verification failed.'))
-      }} type="button">Verify code & confirm collection</button>{formError && <p className="inline-error" role="alert">{formError}</p>}</section>
+      <div className="portal-heading"><span className="step-kicker">ORGANIC WASTE FALLBACK · SIMULATED</span><h1>{requested ? 'Compost booking' : 'Compost portal'}</h1><p>{job.batch_id}</p></div>
+      {requested ? <section className="offer-card compost-card">
+        <ol className="compost-progress" aria-label="Compost booking progress">
+          <li className="complete"><span>1</span><strong>Requested</strong></li>
+          <li className={accepted ? 'complete' : 'current'}><span>2</span><strong>Accept</strong></li>
+          <li className={scheduledAt ? 'complete' : accepted ? 'current' : ''}><span>3</span><strong>Schedule</strong></li>
+          <li className={confirmed ? 'complete' : scheduledAt ? 'current' : ''}><span>4</span><strong>Verify</strong></li>
+        </ol>
+        <div className="offer-partner"><span className="partner-avatar">♻</span><span><strong>Simulated compost collection</strong><small>SIMULATED PARTNER</small></span><span className="offer-live">{accepted ? scheduledAt ? 'SCHEDULED' : 'ACCEPTED' : 'BOOKING REQUESTED'}</span></div>
+        <div className="offer-dishes"><span>FOOD STREAM</span><strong>{job.dishes.join(' and ')}</strong></div>
+        <div className="offer-data"><div><span>Estimated weight</span><strong>{job.estimated_weight_kg} kg</strong></div><div><span>Pickup point</span><strong>{pickupLocationText(job)}</strong></div><div><span>Request reference</span><strong>{job.batch_id}</strong></div></div>
+        {!accepted ? <>
+          <p className="portal-caveat">Accepting confirms the simulated booking. Collection is confirmed separately at the scheduled time with the kitchen code.</p>
+          <button className="button button-primary portal-wide" disabled={pending} onClick={() => void acceptBooking()} type="button">Accept compost booking</button>
+        </> : !scheduledAt ? <>
+          <p className="portal-caveat">Booking accepted. Choose the collection time your service can support; the kitchen will see this scheduled time.</p>
+          <form onSubmit={(event) => void scheduleCollection(event)}>
+            <label className="portal-field">Proposed collection time<input required type="datetime-local" value={scheduledLocal} onChange={(event) => setScheduledLocal(event.target.value)} /></label>
+            <button className="button button-primary portal-wide" disabled={pending || !scheduledLocal} type="submit">Schedule collection</button>
+          </form>
+        </> : <>
+          <div className="scheduled-collection"><strong>Collection scheduled</strong><span>{new Date(scheduledAt).toLocaleString()}</span></div>
+          <p className="portal-caveat">At collection, enter the one-time code provided by the kitchen.</p>
+          <label className="portal-field">Kitchen collection code<input autoComplete="off" inputMode="numeric" maxLength={6} value={verificationCode} onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label>
+          <button className="button button-primary portal-wide" disabled={pending || verificationCode.length !== 6} onClick={() => void confirmCollection()} type="button">Verify code & confirm collection</button>
+        </>}
+        {formError && <p className="inline-error" role="alert">{formError}</p>}
+      </section>
         : confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Booking confirmed</h2><p>The simulated compost outcome is recorded in the tamper-evident audit package.</p></section>
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No compost request yet</h2><p>If recipient routing is unsafe or unsuccessful, the agent will create a compost fallback request here.</p></section>}
     </div>

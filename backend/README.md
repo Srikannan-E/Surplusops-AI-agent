@@ -19,6 +19,8 @@ For phones/laptops on the same Wi-Fi, start the frontend with `npm run dev` from
 
 Partner portals open without static access codes. The backend generates per-job pickup and delivery codes after offer acceptance. The recipient screen shares them with the driver, and the backend verifies each code before changing custody state; five failed attempts lock that code. A compost fallback similarly creates a one-time collection code shown on the console and entered by the composter portal. These codes verify a simulated handover step only—they do not establish participant identity. Portal snapshots and audit events omit the codes; credential endpoints use `Cache-Control: no-store`.
 
+Each simulated recipient offer includes an `estimated_pickup_at` timestamp derived from the configured pickup ETA and is shown in the partner portal. If the safe window no longer covers collection, the job records a cancellation notice for both recipient simulations; an active logistics request receives one too. These are local simulation records and do not contact partners.
+
 Portal requests and simulation events are stored in `backend/data/surplusops.sqlite3`. LangGraph uses an in-memory checkpointer in this initial local version; do not use it as production persistence.
 
 ## Available simulated portals

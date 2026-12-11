@@ -8,7 +8,8 @@ An event card contains:
 
 ```text
 Event {
-  id, name, type, venue, start, end, guest_count, contact, status,
+  id, name, type, venue, pickup_location, location_latitude?, location_longitude?,
+  start, end, guest_count, contact, status,
   menu_items: MenuItem[]
 }
 
@@ -50,10 +51,13 @@ DRAFT / EVENT_READY
 
 OFFERING → OFFER_ACCEPTED | OFFER_DECLINED → REPLAN
   → COLLECTION_DISPATCHED → PICKUP_CONFIRMED → DELIVERY_CONFIRMED → AUDIT_SEALED
-  → WINDOW_EXPIRED → COMPOST_REQUESTED → COMPOST_CONFIRMED → AUDIT_SEALED
+  → WINDOW_EXPIRED → COMPOST_REQUESTED → COMPOST_ACCEPTED
+       → COMPOST_SCHEDULED → COMPOST_CONFIRMED → AUDIT_SEALED
 ```
 
 The countdown stays stopped in `DRAFT`. It starts only when the chef confirms leftover items and their untouched, back-of-house handling history. Without that handling-history confirmation, deterministic policy prevents offers to people. `not_sure` can be reviewed and explicitly changed to `some_left`; a no-surplus outcome is final.
+
+Every `OFFER_SENT` includes an `estimated_pickup_at` timestamp based on the configured pickup ETA. If the remaining safe window cannot cover pickup and the safety buffer, `RESCUE_PLAN_CANCELLED` records notices to both recipient simulations and, when logistics has started, the logistics simulation. The console's accepted/tracking panel displays plan events newest first.
 
 ## Commands and event mapping
 
@@ -69,9 +73,13 @@ Commands are submitted to `POST /api/jobs/{batch_id}/commands` with an idempoten
 | `CHEF_CONFIRMED` | chef | `ITEMS_PROPOSED`, `CHEF_CONFIRMED`, `SURPLUS_CONFIRMED`, `WINDOW_COMPUTED` |
 | Partial recipient acceptance | recipient | `INSPECTION_RESULT`, `REQUEST_UPDATED`, `OFFER_ACCEPTED` |
 | Pickup / delivery | driver | `PICKUP_CONFIRMED`, `DELIVERY_CONFIRMED` |
-| Compost collection | composter | `COMPOST_CONFIRMED`, `AUDIT_SEALED` |
+| `COMPOST_ACCEPTED` | composter | Partner accepts the simulated booking |
+| `COMPOST_SCHEDULED` | composter | Partner proposes and records a timezone-aware future collection time |
+| Compost collection | composter | `COMPOST_CONFIRMED`, `AUDIT_SEALED`; OTP confirms collection, not booking acceptance |
 
-Existing event names such as `OFFER_SENT`, `OFFER_ACCEPTED`, `OFFER_DECLINED`, `REPLAN`, `ESCALATED`, `HUMAN_TAKEOVER`, `WINDOW_EXPIRED`, `COMPOST_REQUESTED`, `DEMO_CLOCK_CHANGED`, `JOB_RESET`, and `AUDIT_SEALED` remain unchanged. Tool activity uses `TOOL_CALL`, `POLICY_BLOCK`, or `FALLBACK`.
+Pickup addresses are entered by the venue. Device coordinates are optional and require browser location permission; coordinates are shown to simulated recipient portals as location context, not as verified directions.
+
+Existing event names such as `OFFER_SENT`, `OFFER_ACCEPTED`, `OFFER_DECLINED`, `REPLAN`, `RESCUE_PLAN_CANCELLED`, `ESCALATED`, `HUMAN_TAKEOVER`, `WINDOW_EXPIRED`, `COMPOST_REQUESTED`, `DEMO_CLOCK_CHANGED`, `JOB_RESET`, and `AUDIT_SEALED` remain unchanged. Tool activity uses `TOOL_CALL`, `POLICY_BLOCK`, or `FALLBACK`.
 
 The event envelope includes event ID, sequence, timestamp, actor, simulated flag, type, payload, previous hash, and hash. One-time pickup, delivery, and compost codes are not included in public snapshots or audit event payloads.
 

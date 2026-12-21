@@ -149,6 +149,8 @@ class FoodBankRequest(StrictModel):
     untouched_confirmed: bool
     ready_at: str = Field(min_length=8, max_length=32)
     estimated_pickup_at: str = Field(min_length=8, max_length=32)
+    safe_window_remaining_seconds: int | None = Field(default=None, ge=0, le=86400)
+    safe_window_expires_at: str | None = Field(default=None, max_length=32)
     allergens_from_menu: list[str] = Field(default_factory=list, max_length=30)
     halal_status: Literal["venue_declared", "verified_by_venue", "unknown"] = "unknown"
     simulated_response: RecipientResponse = "accept"
@@ -162,6 +164,8 @@ class CharityRequest(StrictModel):
     pickup_location: str = Field(min_length=2, max_length=200)
     required_until: str = Field(min_length=8, max_length=32)
     estimated_pickup_at: str = Field(min_length=8, max_length=32)
+    safe_window_remaining_seconds: int | None = Field(default=None, ge=0, le=86400)
+    safe_window_expires_at: str | None = Field(default=None, max_length=32)
     simulated_response: RecipientResponse = "accept"
 
 

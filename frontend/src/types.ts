@@ -202,6 +202,28 @@ export type DemoJob = {
   }>
 }
 
+export type HotelRecordData = {
+  record_id: string
+  job_id: string
+  generated_at: string
+  template_version: string
+  status: string
+  variant: 'donation' | 'compost' | 'combined' | 'no_surplus'
+  simulation_mode: boolean
+  venue: Record<string, unknown>
+  food_summary: Array<Record<string, unknown>>
+  confirmations: Record<string, unknown>
+  time_and_safety: Record<string, unknown>
+  donations: Array<Record<string, unknown>>
+  offers: Array<Record<string, unknown>>
+  compost: Record<string, unknown>
+  totals: Record<string, unknown>
+  decision_trail: Array<Record<string, unknown>>
+  timeline: Array<Record<string, unknown>>
+  integrity: Record<string, unknown>
+  disclaimer: string
+}
+
 export type EventMenuItem = {
   id: string
   name: string

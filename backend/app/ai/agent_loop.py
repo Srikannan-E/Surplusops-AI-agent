@@ -24,13 +24,24 @@ def allowed_actions(job: dict[str, Any]) -> list[dict[str, Any]]:
         actions.append({"name": "release_slot", "params": {"event_id": job.get("event_id", "")}})
         actions.append({"name": "seal_audit_record", "params": {"batch_id": job.get("batch_id", "")}})
     if status in {"CONFIRMED", "OFFERING", "ACCEPTED", "PICKED_UP"}:
-        actions.append({"name": "rank_recipients", "params": {"recipient_names": ["UAE Food Bank", "Registered charity", "Compost partner"]}})
-        actions.append({"name": "send_offer", "params": {
-            "recipient": "Food Bank",
-            "untouched_confirmed": job.get("untouched_confirmed") is True,
-            "confirmed_items": job.get("approved_items", job.get("dishes", [])),
-            "remaining_minutes": remaining // 60,
-        }})
+        has_eligible_recipient = (
+            bool(job.get("recipient_options_considered"))
+            if job.get("recipient_selection_required")
+            else True
+        )
+        if has_eligible_recipient:
+            recipient_names = job.get("recipient_options_considered") or [
+                "UAE Food Bank", "Registered Charity A", "Registered Charity B",
+            ]
+            preferred_recipient = job.get("preferred_recipient_name", "UAE Food Bank")
+            actions.append({"name": "rank_recipients", "params": {"recipient_names": recipient_names}})
+            actions.append({"name": "send_offer", "params": {
+                "recipient": preferred_recipient,
+                "untouched_confirmed": job.get("untouched_confirmed") is True,
+                "confirmed_items": job.get("approved_items", job.get("dishes", [])),
+                "remaining_minutes": remaining // 60,
+                "pickup_eta_minutes": 20,
+            }})
     if status in {"OFFERING", "ACCEPTED", "PICKED_UP"}:
         actions.append({"name": "replan", "params": {"reason": "Re-evaluate after recipient response", "remaining_minutes": remaining // 60}})
     if remaining <= 900 and status in {"CONFIRMED", "OFFERING", "ACCEPTED", "PICKED_UP"}:
@@ -119,6 +130,8 @@ def run_agent_loop(
             "untouched_confirmed": job.get("untouched_confirmed", False),
             "handling_history_confirmed": job.get("handling_history_confirmed", False),
             "dishes": job.get("approved_items", job.get("dishes", [])),
+            "used_history": job.get("planner_history_summary", "cold start; neutral defaults"),
+            "recipient_options": job.get("recipient_options_considered", []),
         }
         messages = [{
             "role": "user",
@@ -156,6 +169,8 @@ def run_agent_loop(
                     "chosen_action": name,
                     "parameters": safe_args,
                     "rationale": "Allowed action selected by the model for this state.",
+                    "used_history": job.get("planner_history_summary", "cold start; neutral defaults"),
+                    "options_considered": job.get("recipient_options_considered", []),
                 })
             used += 1
             job["agent_llm_calls"] = used
@@ -183,5 +198,7 @@ def run_agent_loop(
         "parameters": chosen["params"],
         "fallback": bool(provider_fallback_reason),
         "rationale": "Deterministic fallback action." if provider_fallback_reason else "Approved allowed action.",
+        "used_history": job.get("planner_history_summary", "cold start; neutral defaults"),
+        "options_considered": job.get("recipient_options_considered", []),
     })
     return {"status": "completed", "steps": steps, "chosen_action": chosen["name"]}

@@ -1,4 +1,4 @@
-import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, JobCommandType, PortalRecord, RescueResult, ServiceId, SimulationEvent } from '../types'
+import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, HotelRecordData, JobCommandType, PortalRecord, RescueResult, ServiceId, SimulationEvent } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL
   ?? `${window.location.protocol}//${window.location.hostname}:8000`
@@ -32,6 +32,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function getRecipientHandoverDetails(batchId: string) {
   return request<{ pickup_code: string; delivery_pin: string }>(`/api/jobs/${encodeURIComponent(batchId)}/handover-credentials`, { cache: 'no-store' })
+}
+
+export function getRecipientDeliveryPin(batchId: string) {
+  return request<{ delivery_pin: string }>(`/api/jobs/${encodeURIComponent(batchId)}/recipient-delivery-pin`, { cache: 'no-store' })
 }
 
 export function getCompostVerificationCode(batchId: string) {
@@ -97,6 +101,10 @@ export function getJob(batchId: string) {
   return request<DemoJob>(`/api/jobs/${encodeURIComponent(batchId)}`)
 }
 
+export function getHotelRecord(jobId: string) {
+  return request<HotelRecordData>(`/api/jobs/${encodeURIComponent(jobId)}/record.json?variant=auto`, { cache: 'no-store' })
+}
+
 export function sendJobCommand(
   batchId: string,
   type: JobCommandType,
@@ -106,6 +114,20 @@ export function sendJobCommand(
   return request<DemoJob>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
     method: 'POST',
     body: JSON.stringify({ type, actor, payload, idempotency_key: crypto.randomUUID() }),
+  })
+}
+
+export function sendPartnerReply(batchId: string, partner: 'food_bank' | 'charity' | 'compost', text: string) {
+  return request<{ reply: string; decision: Record<string, unknown> }>(`/api/jobs/${encodeURIComponent(batchId)}/partner-replies`, {
+    method: 'POST',
+    body: JSON.stringify({ partner, text }),
+  })
+}
+
+export function sendSurpriseUpdate(batchId: string, text: string) {
+  return request<{ decision: Record<string, unknown> }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
   })
 }
 

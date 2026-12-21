@@ -21,6 +21,8 @@ MenuItem {
 
 Menu allergens and halal details are venue-declared. AI extraction creates drafts; a manager confirms the event menu before saving it.
 
+Creating an event card automatically creates one simulated Food Bank inbox notice with its event name, confirmed menu, venue, contact, pickup address, event time, and guest count. Editing an event does not create another notice. Deleting an event removes its associated notice from the simulated Food Bank inbox; notices for other events remain unchanged. Event notices are separate from active rescue offers and do not mean a real Food Bank was contacted or acknowledged the notice. A card without a menu is still recorded with the other available details and an explicit empty menu.
+
 The job keeps a `DonationIntent`:
 
 ```json
@@ -57,7 +59,11 @@ OFFERING → OFFER_ACCEPTED | OFFER_DECLINED → REPLAN
 
 The countdown stays stopped in `DRAFT`. It starts only when the chef confirms leftover items and their untouched, back-of-house handling history. Without that handling-history confirmation, deterministic policy prevents offers to people. `not_sure` can be reviewed and explicitly changed to `some_left`; a no-surplus outcome is final.
 
+The dashboard and portals display the server-reported remaining safe time directly; they do not apply a second client-side countdown. The job snapshot poll refreshes once per second, so the selected demo clock speed is applied only by the backend.
+
 Every `OFFER_SENT` includes an `estimated_pickup_at` timestamp based on the configured pickup ETA. If the remaining safe window cannot cover pickup and the safety buffer, `RESCUE_PLAN_CANCELLED` records notices to both recipient simulations and, when logistics has started, the logistics simulation. The console's accepted/tracking panel displays plan events newest first.
+
+The Food Bank portal shows event-card notices while the job is in `DRAFT`; when a rescue starts, it replaces that notice view with the current rescue offer rather than appending the offer to the event details. After acceptance, the dashboard displays the driver's one-time pickup code. Once pickup is recorded, the Food Bank portal's accepted-offer view displays the one-time delivery PIN for the driver to confirm handover; the PIN endpoint is available only after pickup. Accepted-job snapshots restore missing pickup credentials for older jobs; scheduler persistence preserves private credentials while omitting them from public snapshots.
 
 ## Commands and event mapping
 
@@ -65,6 +71,7 @@ Commands are submitted to `POST /api/jobs/{batch_id}/commands` with an idempoten
 
 | Command | Actor | Event(s) |
 |---|---|---|
+| Event card created / deleted | organiser | Create / remove the matching simulated Food Bank request record with `SIMULATED_EVENT_NOTICE_SENT` status; event edits do not create inbox records |
 | Event selection | chef | `EVENT_READY` |
 | `HEADS_UP_SENT` | organiser | `HEADS_UP_SENT`, `TOOL_CALL(send_heads_up)` |
 | `SLOT_ACKNOWLEDGED` | recipient | `SLOT_ACKNOWLEDGED` |
@@ -72,7 +79,7 @@ Commands are submitted to `POST /api/jobs/{batch_id}/commands` with an idempoten
 | `END_OF_SERVICE_CONFIRMED` | chef | `END_OF_SERVICE_CONFIRMED`; no-surplus also cancels/releases and seals |
 | `CHEF_CONFIRMED` | chef | `ITEMS_PROPOSED`, `CHEF_CONFIRMED`, `SURPLUS_CONFIRMED`, `WINDOW_COMPUTED` |
 | Partial recipient acceptance | recipient | `INSPECTION_RESULT`, `REQUEST_UPDATED`, `OFFER_ACCEPTED` |
-| Pickup / delivery | driver | `PICKUP_CONFIRMED`, `DELIVERY_CONFIRMED` |
+| Recipient acceptance / pickup / delivery | recipient / driver | Acceptance generates one-time pickup and delivery credentials; `PICKUP_CONFIRMED`, `DELIVERY_CONFIRMED` record custody |
 | `COMPOST_ACCEPTED` | composter | Partner accepts the simulated booking |
 | `COMPOST_SCHEDULED` | composter | Partner proposes and records a timezone-aware future collection time |
 | Compost collection | composter | `COMPOST_CONFIRMED`, `AUDIT_SEALED`; OTP confirms collection, not booking acceptance |

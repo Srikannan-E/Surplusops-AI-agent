@@ -40,6 +40,8 @@ def offer_to_food_bank(
     ready_at: str,
     estimated_pickup_at: str,
     pickup_location: str,
+    safe_window_remaining_seconds: int | None = None,
+    safe_window_expires_at: str | None = None,
 ) -> dict[str, Any]:
     payload = {
         "batch_id": batch_id,
@@ -52,6 +54,8 @@ def offer_to_food_bank(
         "halal_status": halal_status,
         "ready_at": ready_at,
         "estimated_pickup_at": estimated_pickup_at,
+        "safe_window_remaining_seconds": safe_window_remaining_seconds,
+        "safe_window_expires_at": safe_window_expires_at,
         "pickup_location": pickup_location,
         "simulated_response": response,
         "decline_reason": decline_reason if response == "decline" else "",
@@ -81,6 +85,8 @@ def offer_to_charity(
     location: str,
     required_until: str,
     estimated_pickup_at: str,
+    safe_window_remaining_seconds: int | None = None,
+    safe_window_expires_at: str | None = None,
 ) -> dict[str, Any]:
     payload = {
         "batch_id": batch_id,
@@ -90,6 +96,8 @@ def offer_to_charity(
         "pickup_location": location,
         "required_until": required_until,
         "estimated_pickup_at": estimated_pickup_at,
+        "safe_window_remaining_seconds": safe_window_remaining_seconds,
+        "safe_window_expires_at": safe_window_expires_at,
         "simulated_response": response,
         "decline_reason": decline_reason if response == "decline" else "",
     }

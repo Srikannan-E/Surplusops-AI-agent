@@ -32,6 +32,15 @@ class ActionSelection(StrictModel):
     rationale: str = Field(min_length=1, max_length=300)
 
 
+class PartnerReplyRequest(StrictModel):
+    text: str = Field(min_length=1, max_length=1200)
+    partner: Literal["food_bank", "charity", "compost"] = "food_bank"
+
+
+class SurpriseUpdateRequest(StrictModel):
+    text: str = Field(min_length=1, max_length=1200)
+
+
 ModelCall = Callable[..., AIResult]
 
 
@@ -309,6 +318,7 @@ def legal_reply_actions(
     reply: PartnerReply,
     job: dict[str, Any],
     *,
+    partner: str = "food_bank",
     pickup_eta_minutes: int = 20,
     safety_buffer_minutes: int = 15,
 ) -> list[dict[str, Any]]:
@@ -316,21 +326,39 @@ def legal_reply_actions(
     if reply.confidence < 0.6 or reply.intent in {"question", "other"}:
         return [{"id": "ask", "action": "ask"}]
     if reply.intent in {"accept", "partial"}:
-        quantity = reply.quantity_kg
         confirmed_quantity = max(0.0, float(job.get("estimated_weight_kg", 0)))
+        quantity = (
+            confirmed_quantity
+            if reply.intent == "accept" and reply.quantity_kg is None
+            else reply.quantity_kg
+        )
         selected_items = reply.items or list(job.get("approved_items") or job.get("dishes", []))
         confirmed_items = set(job.get("approved_items") or job.get("dishes", []))
-        time_fits = max(0, int(job.get("remaining_safe_seconds", 0))) >= (
-            pickup_eta_minutes + safety_buffer_minutes
-        ) * 60
+        confirmations_present = (
+            job.get("untouched_confirmed") is True
+            and job.get("handling_history_confirmed") is True
+        )
+        transport_available = job.get("transport_available") is not False
+        time_fits = (
+            reply.earliest_time is None
+            and max(0, int(job.get("remaining_safe_seconds", 0))) >= (
+                pickup_eta_minutes + safety_buffer_minutes
+            ) * 60
+        )
+        preferred_recipient = str(job.get("preferred_recipient_name", "")).casefold()
+        minimum_kg = (
+            20 if partner == "charity" and "charity a" in preferred_recipient
+            else 5 if partner == "charity"
+            else 1
+        )
         valid_quantity = (
             quantity is not None
             and quantity > 0
             and quantity <= confirmed_quantity
-            and quantity >= 5
+            and quantity >= minimum_kg
         )
         valid_items = bool(selected_items) and set(selected_items).issubset(confirmed_items)
-        if time_fits and valid_quantity and valid_items:
+        if confirmations_present and transport_available and time_fits and valid_quantity and valid_items:
             action_id = "partial_accept" if reply.intent == "partial" or quantity < confirmed_quantity else "accept"
             actions.insert(0, {
                 "id": action_id,
@@ -383,6 +411,50 @@ def choose_reply_action(
             "task": "Choose one allowed response action id. Never add actions or override safety gates.",
             "allowed_actions": actions,
             "partner_intent": reply.model_dump(),
+        },
+        ActionSelection,
+        batch_id=str(job.get("batch_id", "")),
+        job=job,
+        call_model=call_model,
+    )
+    selected = next((action for action in actions if parsed and action["id"] == parsed.action_id), None)
+    if selected is None:
+        metadata["fallback"] = True
+        metadata["fallback_reason"] = metadata.get("fallback_reason") or "Model selected an action outside the allowed set."
+        metadata["rationale"] = "Model selection was invalid; deterministic allowed response used."
+        return deterministic, metadata
+    metadata["rationale"] = parsed.rationale
+    return selected, metadata
+
+
+def choose_allowed_action(
+    actions: list[dict[str, Any]],
+    preferred_id: str,
+    context: dict[str, Any],
+    job: dict[str, Any],
+    *,
+    call_model: ModelCall | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    deterministic = next(
+        (action for action in actions if action["id"] == preferred_id),
+        actions[0],
+    )
+    if len(actions) < 2:
+        return deterministic, {
+            "provider": "deterministic",
+            "model": "policy",
+            "latency_ms": 0,
+            "prompt_tokens": 0,
+            "output_tokens": 0,
+            "cached": False,
+            "fallback": False,
+            "rationale": "Only one policy-approved action is available.",
+        }
+    parsed, metadata = _call_model(
+        {
+            "task": "Choose one allowed action id. Never add actions or override deterministic policy.",
+            "allowed_actions": actions,
+            "context": context,
         },
         ActionSelection,
         batch_id=str(job.get("batch_id", "")),

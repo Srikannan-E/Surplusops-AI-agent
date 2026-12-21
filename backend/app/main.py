@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import binascii
+import hashlib
 import json
 import re
 import textwrap
@@ -53,6 +54,7 @@ from app.domain.storage import (
     get_active_job,
     get_food_event,
     delete_food_event,
+    delete_food_bank_event_notice,
     get_command_result,
     get_job,
     list_events,
@@ -66,7 +68,14 @@ from app.domain.storage import (
     update_allocation_status,
     utc_now,
     verify_event_chain,
+    get_record_pdf_cache,
+    save_record_pdf_cache,
+    get_recipient_stats,
+    get_venue_stats,
+    record_job_memory,
 )
+from app.domain.record import RecordData, build_record
+from app.domain.record_pdf import render_pdf
 from app.domain.recipients import RECIPIENTS, get_recipient, eligible_recipients
 from app.agent_tools import (
     PolicyBlocked,
@@ -79,6 +88,21 @@ from app.agent_tools import (
 )
 from app.graph.workflow import run_rescue, safety_gate
 from app.ai.agent_loop import run_agent_loop
+from app.ai.judgement import (
+    PartnerReply,
+    PartnerReplyRequest,
+    SurpriseUpdateRequest,
+    choose_allowed_action,
+    choose_reply_action,
+    choose_surprise_action,
+    classify_update,
+    deterministic_top_option,
+    interpret_reply,
+    legal_recipient_options,
+    legal_reply_actions,
+    legal_surprise_actions,
+    select_legal_option,
+)
 from app.integrations.simulated.adapters import book_reloop_fallback, create_portal_request
 
 from app.ai.router import ai_router
@@ -88,7 +112,7 @@ app = FastAPI(
     version="0.1.0",
     description="Local simulation only. No partner or government APIs are called.",
 )
-_job_command_lock = threading.Lock()
+_job_command_lock = threading.RLock()
 
 app.add_middleware(
     CORSMiddleware,
@@ -152,6 +176,23 @@ CONFIG = {
 _demo_scheduler_task: asyncio.Task | None = None
 
 
+def _save_scheduler_snapshot(snapshot: dict[str, Any]) -> None:
+    persisted = {
+        key: value
+        for key, value in snapshot.items()
+        if key not in {"audit", "events", "server_time", "allocations", "delivery_pin", "pickup_code", "compost_otp"}
+    }
+    current = get_job(snapshot["batch_id"])
+    if current is not None:
+        for key in ("delivery_pin", "pickup_code", "compost_otp"):
+            if key in current:
+                persisted[key] = current[key]
+        for key in ("pickup_code_attempts", "delivery_pin_attempts", "compost_otp_attempts"):
+            if key in current:
+                persisted[key] = current[key]
+    save_job(snapshot["batch_id"], persisted)
+
+
 async def _demo_clock_scheduler() -> None:
     while True:
         await asyncio.sleep(0.5)
@@ -160,10 +201,7 @@ async def _demo_clock_scheduler() -> None:
                 active = get_active_job()
                 if active is not None and active.get("status") in {"CONFIRMED", "OFFERING", "ACCEPTED", "PICKED_UP"}:
                     updated = _job_view(active)
-                    save_job(updated["batch_id"], {
-                        key: value for key, value in updated.items()
-                        if key not in {"audit", "events", "server_time", "allocations", "delivery_pin", "pickup_code"}
-                    })
+                    _save_scheduler_snapshot(updated)
         except Exception:
             # The scheduler is a background observer; command handlers remain authoritative.
             continue
@@ -220,12 +258,29 @@ async def transcribe_audio(
 @app.get("/api/jobs/{batch_id}/handover-credentials")
 def get_recipient_handover_details(batch_id: str, response: Response) -> dict[str, str]:
     response.headers["Cache-Control"] = "no-store"
-    job = get_job(batch_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Demo job not found.")
-    if job.get("status") not in {"ACCEPTED", "PICKED_UP"} or not job.get("delivery_pin") or not job.get("pickup_code"):
-        raise HTTPException(status_code=409, detail="Recipient handover details are not available yet.")
-    return {"pickup_code": job["pickup_code"], "delivery_pin": job["delivery_pin"]}
+    with _job_command_lock:
+        job = get_job(batch_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
+        if job.get("status") not in {"ACCEPTED", "PICKED_UP"}:
+            raise HTTPException(status_code=409, detail="Recipient handover details are not available yet.")
+        _ensure_handover_credentials(job)
+        return {"pickup_code": job["pickup_code"], "delivery_pin": job["delivery_pin"]}
+
+
+@app.get("/api/jobs/{batch_id}/recipient-delivery-pin")
+def get_recipient_delivery_pin(batch_id: str, response: Response) -> dict[str, str]:
+    response.headers["Cache-Control"] = "no-store"
+    with _job_command_lock:
+        job = get_job(batch_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
+        if job.get("status") != "PICKED_UP":
+            raise HTTPException(status_code=409, detail="The delivery PIN is available after driver pickup.")
+        if job.get("selected_recipient") != "uae-food-bank":
+            raise HTTPException(status_code=403, detail="This delivery PIN is not for the Food Bank portal.")
+        _ensure_handover_credentials(job)
+        return {"delivery_pin": job["delivery_pin"]}
 
 
 @app.get("/api/jobs/{batch_id}/compost-credentials")
@@ -330,7 +385,30 @@ def create_food_event(event: FoodEvent) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="An event with this id already exists.")
     result = event.model_dump()
     save_food_event(event.id, result)
+    _record_food_bank_event_notice(result)
     return result
+
+
+def _record_food_bank_event_notice(event: dict[str, Any]) -> None:
+    create_record(
+        "uae-food-bank",
+        {
+            "request_type": "event_notice",
+            "event_id": event["id"],
+            "event_name": event["name"],
+            "event_type": event["type"],
+            "venue": event["venue"],
+            "pickup_location": event.get("pickup_location") or event["venue"],
+            "start": event["start"],
+            "end": event["end"],
+            "guest_count": event["guest_count"],
+            "contact": event["contact"],
+            "food_items": event["menu_items"],
+            "simulated": True,
+            "notice": "Event details recorded in the simulated Food Bank inbox. No external service was contacted.",
+        },
+        status="SIMULATED_EVENT_NOTICE_SENT",
+    )
 
 
 @app.put("/api/events/{event_id}")
@@ -385,6 +463,7 @@ def remove_food_event(event_id: str) -> dict[str, Any]:
                 status_code=409,
                 detail="This menu is currently in use and cannot be deleted.",
             )
+        delete_food_bank_event_notice(event_id)
         return {"deleted": True, "event_id": event_id}
 
 
@@ -832,6 +911,79 @@ def _append_job_event(
     return _event_envelope(event, len(list_events(job["batch_id"])))
 
 
+def _log_judgement_fallback(job: dict[str, Any], trigger: str, metadata: dict[str, Any]) -> None:
+    if not metadata.get("fallback"):
+        return
+    _append_job_event(job, "FALLBACK", "agent", False, {
+        "trigger": trigger,
+        "reason": metadata.get("fallback_reason", "Model output unavailable or invalid."),
+        "rationale": metadata.get("rationale", "Use the deterministic policy-approved action."),
+        "provider": metadata.get("provider", "deterministic"),
+        "model": metadata.get("model", "policy"),
+        "latency_ms": int(metadata.get("latency_ms", 0)),
+        "prompt_tokens": int(metadata.get("prompt_tokens", 0)),
+        "output_tokens": int(metadata.get("output_tokens", 0)),
+        "cached": bool(metadata.get("cached")),
+    })
+
+
+def _update_job_memory(job: dict[str, Any]) -> None:
+    if job.get("status") not in {"SEALED", "HUMAN_TAKEOVER"}:
+        return
+    venue_key = str(job.get("venue_name", "")).strip().casefold()
+    if not venue_key:
+        return
+    events = list_events(str(job["batch_id"]), limit=None)
+    recipient_ids = {
+        "food bank": "recipient-food-bank",
+        "uae food bank": "recipient-food-bank",
+        "registered charity": "recipient-charity-a",
+        "registered charity a": "recipient-charity-a",
+        "registered charity b": "recipient-charity-b",
+    }
+    interactions: list[dict[str, Any]] = []
+    offered_at: dict[str, datetime] = {}
+    for event in events:
+        metadata = event.get("metadata", {})
+        payload = metadata.get("payload", metadata)
+        name = str(payload.get("recipient", "")).strip().casefold()
+        recipient_id = recipient_ids.get(name)
+        if not recipient_id:
+            continue
+        if event["event_type"] == "OFFER_SENT":
+            offered_at[recipient_id] = datetime.fromisoformat(event["created_at"])
+        outcome = {
+            "OFFER_ACCEPTED": "accept",
+            "OFFER_PARTIALLY_ACCEPTED": "accept",
+            "OFFER_DECLINED": "decline",
+        }.get(event["event_type"])
+        if outcome:
+            interaction: dict[str, Any] = {"recipient_id": recipient_id, "outcome": outcome}
+            response_at = datetime.fromisoformat(event["created_at"])
+            if recipient_id in offered_at:
+                interaction["response_min"] = max(
+                    0.0, (response_at - offered_at[recipient_id]).total_seconds() / 60,
+                )
+            reason = str(payload.get("reason", "")).casefold()
+            interaction["late_decline"] = outcome == "decline" and any(
+                marker in reason for marker in ("time", "window", "late")
+            )
+            interactions.append(interaction)
+    record_job_memory(
+        str(job["batch_id"]),
+        interactions,
+        venue_key,
+        (
+            float(job["heads_up_estimated_weight_kg"])
+            if job.get("heads_up_estimated_weight_kg") is not None else None
+        ),
+        (
+            float(job["confirmed_surplus_kg"])
+            if job.get("confirmed_surplus_kg") is not None else None
+        ),
+    )
+
+
 def _event_summary(event_type: str, payload: dict[str, Any]) -> str:
     summaries = {
         "JOB_CREATED": "A new demo rescue job was created.",
@@ -869,6 +1021,9 @@ def _event_summary(event_type: str, payload: dict[str, Any]) -> str:
         "AUDIT_SEALED": "The audit event chain was sealed for this outcome.",
         "DEMO_CLOCK_CHANGED": f"Demo clock changed to x{payload.get('speed', 1)}.",
         "JOB_RESET": "The previous demo job was reset.",
+        "JUDGEMENT_PARTNER_REPLY": f"The agent interpreted a {payload.get('partner', 'partner')} reply as {payload.get('intent', 'other')} and selected {payload.get('chosen_action', 'ask')}.",
+        "JUDGEMENT_SURPRISE_UPDATE": f"The agent classified an operational update as {payload.get('update_type', 'other')} and selected {payload.get('chosen_action', 'wait')}.",
+        "JUDGEMENT_OPTIONS": f"The agent considered {len(payload.get('options_considered', []))} recipient options.",
     }
     if event_type == "TOOL_CALL":
         return f"Agent used {payload.get('name', 'a tool')}. {payload.get('rationale', '')}".strip()
@@ -911,6 +1066,23 @@ def _remaining_seconds(job: dict[str, Any]) -> int:
     anchor = datetime.fromisoformat(job["clock_anchor"])
     elapsed = (datetime.now(timezone.utc) - anchor).total_seconds()
     return max(0, int(job["remaining_safe_seconds"] - elapsed * job["clock_speed"]))
+
+
+def _checkpoint_job_clock(job: dict[str, Any]) -> None:
+    if job.get("status") != "DRAFT":
+        job["remaining_safe_seconds"] = _remaining_seconds(job)
+        job["clock_anchor"] = datetime.now(timezone.utc).isoformat()
+
+
+def _safe_window_context(job: dict[str, Any]) -> dict[str, Any]:
+    remaining = max(0, _remaining_seconds(job))
+    clock_speed = max(1, int(job.get("clock_speed", 1)))
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=remaining / clock_speed)
+    return {
+        "safe_window_remaining_seconds": remaining,
+        "safe_window_expires_at": expires_at.isoformat(),
+        "demo_clock_speed": clock_speed,
+    }
 
 
 def _verify_compost_otp(job: dict[str, Any], submitted_code: str) -> bool:
@@ -959,6 +1131,7 @@ def _record_tool_call(
             **inputs,
             "pickup_eta_minutes": eta_minutes,
             "estimated_pickup_at": estimated_pickup_at,
+            **_safe_window_context(job),
         }
         _upsert_external_tracking(
             job,
@@ -1116,6 +1289,8 @@ def _run_existing_rescue(
 
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     job = _normalize_job(job)
+    if job.get("status") in {"ACCEPTED", "PICKED_UP"}:
+        _ensure_handover_credentials(job)
     if job.get("status") == "COMPOST_REQUESTED" and not job.get("compost_otp"):
         _ensure_compost_otp(job)
         save_job(job["batch_id"], job)
@@ -1338,8 +1513,6 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
             if outcome not in {"nothing_left", "some_left", "not_sure"}:
                 raise HTTPException(status_code=422, detail="Choose nothing left, some left, or not sure.")
             previous_outcome = job.get("end_of_service_outcome")
-            if previous_outcome == outcome:
-                raise HTTPException(status_code=409, detail="That end-of-service outcome is already recorded.")
             if previous_outcome not in {"", None, "some_left", "not_sure"}:
                 raise HTTPException(status_code=409, detail="The end-of-service outcome can no longer be changed.")
             job["end_of_service_outcome"] = outcome
@@ -1534,6 +1707,7 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                     "food_summary": str(payload.get("food_description") or ", ".join(dishes)),
                     "photo_name": confirmation.photo_name,
                     "estimated_weight_kg": confirmation.estimated_weight_kg,
+                    "confirmed_surplus_kg": confirmation.estimated_weight_kg,
                     "untouched_confirmed": untouched,
                     "status": "CONFIRMED",
                 }
@@ -1611,6 +1785,44 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 if event is None:
                     raise HTTPException(status_code=409, detail="The selected event no longer exists.")
                 _run_intake_tool_loop(job, event)
+            _checkpoint_job_clock(job)
+            recipient_history = get_recipient_stats()
+            venue_key = str(job.get("venue_name", "")).strip().casefold()
+            venue_history = get_venue_stats(venue_key) if venue_key else None
+            job["planner_history_summary"] = (
+                "cold start; neutral defaults"
+                if not recipient_history and not venue_history
+                else (
+                    f"recipient history for {len(recipient_history)} partners; "
+                    f"venue events {int(venue_history.get('events', 0)) if venue_history else 0}"
+                )
+            )
+            recipient_options = [
+                option for option in legal_recipient_options(job, recipient_history)
+                if option["outcome"] == "donation"
+            ]
+            chosen_recipient, option_metadata = select_legal_option(recipient_options, job)
+            job["recipient_selection_required"] = True
+            job["recipient_options_considered"] = [
+                option["recipient"] for option in recipient_options if option["legal"]
+            ]
+            if chosen_recipient is not None:
+                job["preferred_recipient_name"] = chosen_recipient["recipient"]
+            _append_job_event(job, "JUDGEMENT_OPTIONS", "agent", False, {
+                "input_summary": "confirmed quantity, safe-window eligibility, and recipient history",
+                "options_considered": recipient_options,
+                "chosen_option": chosen_recipient.get("id") if chosen_recipient else None,
+                "rationale": option_metadata.get("rationale", "No legal option was available."),
+                "provider": option_metadata.get("provider", "deterministic"),
+                "model": option_metadata.get("model", "policy"),
+                "latency_ms": int(option_metadata.get("latency_ms", 0)),
+                "prompt_tokens": int(option_metadata.get("prompt_tokens", 0)),
+                "output_tokens": int(option_metadata.get("output_tokens", 0)),
+                "cached": bool(option_metadata.get("cached")),
+                "fallback": bool(option_metadata.get("fallback")),
+                "used_history": job["planner_history_summary"],
+            })
+            _log_judgement_fallback(job, "recipient_option_selection", option_metadata)
             run_agent_loop(
                 job,
                 "chef_intake_confirmed",
@@ -1629,27 +1841,35 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                     "safety_buffer_minutes": 15,
                 }
             )
-            if policy["safety_eligible"]:
+            if policy["safety_eligible"] and chosen_recipient is not None:
                 job["status"] = "OFFERING"
-                job["current_tier"] = 1
-                job["rungs"]["1"]["state"] = "offered"
+                recipient_id = chosen_recipient.get("id") if chosen_recipient else "recipient-food-bank"
+                tier = 1 if recipient_id == "recipient-food-bank" else 2
+                recipient_name = job.get("preferred_recipient_name", "UAE Food Bank")
+                charity_route = tier == 2
+                job["current_tier"] = tier
+                job["rungs"][str(tier)]["state"] = "offered"
                 estimated_pickup_at = job.get("estimated_pickup_at") or _estimated_pickup_at(job, 20)
                 _upsert_external_tracking(
                     job,
-                    service="food-bank",
-                    name="Food Bank",
+                    service="charity" if charity_route else "food-bank",
+                    name=recipient_name,
                     status="requested",
-                    destination_location="UAE Food Bank hub (simulated)",
+                    destination_location=(
+                        f"{recipient_name} hub (simulated)" if charity_route else "UAE Food Bank hub (simulated)"
+                    ),
                     eta_min=20,
                     estimated_pickup_at=estimated_pickup_at,
                 )
                 _append_job_event(job, "OFFER_SENT", "agent", True, {
-                    "recipient": "Food Bank / charity",
+                    "recipient": recipient_name,
+                    "recipient_id": recipient_id,
                     "estimated_pickup_at": estimated_pickup_at,
                     "pickup_eta_minutes": 20,
+                    **_safe_window_context(job),
                 })
             else:
-                reason = policy["safety_reason"]
+                reason = policy["safety_reason"] or "No recipient meets the configured minimum and eligibility requirements."
                 for tier in ("1", "2"):
                     job["rungs"][tier]["state"] = "failed"
                     job["rungs"][tier]["attempts"].append(
@@ -1709,6 +1929,7 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                             "confirmed_items": job.get("approved_items", job.get("dishes", [])),
                             "remaining_minutes": max(0, _remaining_seconds(job) // 60),
                             "pickup_eta_minutes": 20,
+                            **_safe_window_context(job),
                         },
                         "Send the next eligible simulated offer after replanning.",
                     )
@@ -1716,6 +1937,7 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                         "recipient": "Registered charity",
                         "estimated_pickup_at": job.get("estimated_pickup_at"),
                         "pickup_eta_minutes": 20,
+                        **_safe_window_context(job),
                     })
                 else:
                     job["charity_decline_reason"] = reason
@@ -2292,10 +2514,199 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
         else:
             raise HTTPException(status_code=422, detail="Unsupported job command.")
 
+        _update_job_memory(job)
         save_job(batch_id, job)
         result = _job_view(job)
         save_command_result(command.idempotency_key, batch_id, result)
         return result
+
+
+@app.post("/api/jobs/{batch_id}/partner-replies")
+def post_partner_reply(batch_id: str, request: PartnerReplyRequest) -> dict[str, Any]:
+    with _job_command_lock:
+        job = get_job(batch_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
+        _checkpoint_job_clock(job)
+        expected_tier = {"food_bank": 1, "charity": 2}.get(request.partner)
+        offer_is_current = (
+            request.partner == "compost" and job.get("status") == "COMPOST_REQUESTED"
+        ) or (
+            expected_tier is not None
+            and job.get("status") == "OFFERING"
+            and job.get("current_tier") == expected_tier
+        )
+        if not offer_is_current:
+            raise HTTPException(status_code=409, detail="This partner has no active offer or booking to reply to.")
+
+        recipient_options = legal_recipient_options(job, get_recipient_stats())
+        chosen_option, option_selection = select_legal_option(recipient_options, job)
+        _append_job_event(job, "JUDGEMENT_OPTIONS", "agent", False, {
+            "input_summary": "current job quantity, safe window, and recipient history",
+            "options_considered": recipient_options,
+            "chosen_option": chosen_option.get("id") if chosen_option else None,
+            "rationale": option_selection.get("rationale", "No legal option was available."),
+            "provider": option_selection.get("provider", "deterministic"),
+            "model": option_selection.get("model", "policy"),
+            "latency_ms": int(option_selection.get("latency_ms", 0)),
+            "prompt_tokens": int(option_selection.get("prompt_tokens", 0)),
+            "output_tokens": int(option_selection.get("output_tokens", 0)),
+            "cached": bool(option_selection.get("cached")),
+            "fallback": bool(option_selection.get("fallback")),
+        })
+        _log_judgement_fallback(job, "recipient_option_selection", option_selection)
+        reply, interpretation = interpret_reply(request.text, job)
+        allowed = legal_reply_actions(reply, job, partner=request.partner)
+        selected, selection = choose_reply_action(reply, allowed, job)
+        action_id = selected["id"]
+        safety_rejected_acceptance = (
+            offer_is_current
+            and reply.intent in {"accept", "partial"}
+            and action_id == "decline"
+            and not any(action["id"] in {"accept", "partial_accept"} for action in allowed)
+        )
+        decision_reason = (
+            "Agent declined because deterministic safety, confirmation, quantity, or pickup-window checks did not allow acceptance."
+            if safety_rejected_acceptance else ""
+        )
+        recipient_history = get_recipient_stats()
+        history_ids = (
+            ["recipient-charity-a", "recipient-charity-b"]
+            if request.partner == "charity"
+            else ["recipient-food-bank"] if request.partner == "food_bank"
+            else []
+        )
+        history_summary = (
+            "recipient response history loaded"
+            if any(int(recipient_history.get(key, {}).get("offers", 0)) > 0 for key in history_ids)
+            else "cold start; neutral defaults"
+        )
+        event_payload = {
+            "partner": request.partner,
+            "untrusted_text": request.text,
+            "input_summary": reply.intent,
+            "intent": reply.intent,
+            "options_considered": allowed,
+            "chosen_action": action_id,
+            "reason": decision_reason,
+            "rationale": selection.get("rationale", "Template fallback; no model rationale available."),
+            "provider": selection.get("provider", interpretation.get("provider", "deterministic")),
+            "model": selection.get("model", interpretation.get("model", "template-fallback")),
+            "latency_ms": int(interpretation.get("latency_ms", 0)) + int(selection.get("latency_ms", 0)),
+            "prompt_tokens": int(interpretation.get("prompt_tokens", 0)) + int(selection.get("prompt_tokens", 0)),
+            "output_tokens": int(interpretation.get("output_tokens", 0)) + int(selection.get("output_tokens", 0)),
+            "cached": bool(interpretation.get("cached") or selection.get("cached")),
+            "fallback": bool(interpretation.get("fallback") or selection.get("fallback")),
+            "model_calls": {
+                "interpret_reply": interpretation,
+                "select_response_action": selection,
+            },
+            "used_history": history_summary,
+        }
+        _append_job_event(job, "JUDGEMENT_PARTNER_REPLY", "agent", False, event_payload)
+        _log_judgement_fallback(job, "partner_reply", interpretation if interpretation.get("fallback") else selection)
+        save_job(batch_id, job)
+
+        if action_id in {"accept", "partial_accept"} and request.partner in {"food_bank", "charity"}:
+            command_type = "OFFER_ACCEPTED" if action_id == "accept" else "OFFER_PARTIALLY_ACCEPTED"
+            accepted_items = selected.get("items") or reply.items or job.get("approved_items") or job.get("dishes", [])
+            command_payload: dict[str, Any] = {"accepted_items": accepted_items}
+            if action_id == "partial_accept":
+                command_payload["accepted_weight_kg"] = selected["quantity_kg"]
+            command_result = post_job_command(batch_id, JobCommand(
+                type=command_type,
+                actor="recipient",
+                payload=command_payload,
+                idempotency_key=f"partner-reply-{uuid.uuid4().hex}",
+            ))
+            return {"job": command_result, "reply": "Thank you. Your response has been recorded.", "decision": event_payload}
+        if action_id == "decline" and request.partner in {"food_bank", "charity"}:
+            command_result = post_job_command(batch_id, JobCommand(
+                type="OFFER_DECLINED",
+                actor="recipient",
+                payload={"reason": decision_reason or "Declined through the free-text reply."},
+                idempotency_key=f"partner-reply-{uuid.uuid4().hex}",
+            ))
+            response_text = (
+                "We can’t accept this offer because the safe-window or confirmation checks no longer permit it. The plan is being replanned."
+                if safety_rejected_acceptance
+                else "Thank you. The rescue plan is being replanned."
+            )
+            return {"job": command_result, "reply": response_text, "decision": event_payload}
+        if action_id == "accept" and request.partner == "compost":
+            command_result = post_job_command(batch_id, JobCommand(
+                type="COMPOST_ACCEPTED",
+                actor="composter",
+                payload={},
+                idempotency_key=f"partner-reply-{uuid.uuid4().hex}",
+            ))
+            return {"job": command_result, "reply": "Thank you. The compost booking is confirmed.", "decision": event_payload}
+
+        responses = {
+            "ask": "Could you clarify the quantity and earliest pickup time you can support?",
+            "counter": "Thank you. Please confirm the revised quantity or pickup time so the plan can be checked against its safe window.",
+            "decline": "Thank you for letting us know. The plan will be replanned using the remaining safe options.",
+        }
+        current_job = get_job(batch_id)
+        return {
+            "job": _job_view(current_job) if current_job else None,
+            "reply": responses.get(action_id, "Thank you. Your message has been recorded."),
+            "decision": event_payload,
+        }
+
+
+@app.post("/api/jobs/{batch_id}/surprise-updates")
+def post_surprise_update(batch_id: str, request: SurpriseUpdateRequest) -> dict[str, Any]:
+    with _job_command_lock:
+        job = get_job(batch_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
+        if job.get("status") in {"SEALED", "HUMAN_TAKEOVER"}:
+            raise HTTPException(status_code=409, detail="This job is closed and cannot accept further updates.")
+        _checkpoint_job_clock(job)
+        update, interpretation = classify_update(request.text, job)
+        options = legal_surprise_actions(update, job)
+        preferred = {
+            "vehicle_delay": "shift_pickup_window",
+            "event_late": "replan",
+            "dish_rejected": "split_allocation",
+            "quantity_change": "replan",
+            "other": "wait",
+        }.get(update.type, "wait")
+        selected, selection = choose_allowed_action(
+            options,
+            preferred,
+            {"update": update.model_dump()},
+            job,
+        )
+        payload = {
+            "untrusted_text": request.text,
+            "input_summary": update.type,
+            "update_type": update.type,
+            "update_details": update.model_dump(),
+            "options_considered": options,
+            "chosen_action": selected["id"],
+            "rationale": selection.get("rationale", "Template fallback; no model rationale available."),
+            "provider": selection.get("provider", interpretation.get("provider", "deterministic")),
+            "model": selection.get("model", interpretation.get("model", "template-fallback")),
+            "latency_ms": int(interpretation.get("latency_ms", 0)) + int(selection.get("latency_ms", 0)),
+            "prompt_tokens": int(interpretation.get("prompt_tokens", 0)) + int(selection.get("prompt_tokens", 0)),
+            "output_tokens": int(interpretation.get("output_tokens", 0)) + int(selection.get("output_tokens", 0)),
+            "cached": bool(interpretation.get("cached") or selection.get("cached")),
+            "fallback": bool(interpretation.get("fallback") or selection.get("fallback")),
+            "model_calls": {
+                "classify_update": interpretation,
+                "select_response_action": selection,
+            },
+        }
+        _append_job_event(job, "JUDGEMENT_SURPRISE_UPDATE", "agent", False, payload)
+        _log_judgement_fallback(job, "surprise_update", interpretation if interpretation.get("fallback") else selection)
+        save_job(batch_id, job)
+        current_job = get_job(batch_id)
+        return {
+            "job": _job_view(current_job) if current_job else None,
+            "decision": payload,
+        }
 
 
 @app.get("/api/jobs/{batch_id}/stream")
@@ -2448,6 +2859,27 @@ def confirm_demo_intake(batch_id: str, request: IntakeConfirmation) -> dict[str,
     )
 
 
+def _ensure_handover_credentials(job: dict[str, Any]) -> None:
+    if job.get("status") not in {"ACCEPTED", "PICKED_UP"}:
+        return
+    changed = False
+    if not job.get("pickup_code"):
+        job["pickup_code"] = f"{secrets.randbelow(100_000_000):08d}"
+        job["pickup_code_attempts"] = 0
+        changed = True
+    if not job.get("delivery_pin"):
+        job["delivery_pin"] = f"{secrets.randbelow(1_000_000):06d}"
+        job["delivery_pin_attempts"] = 0
+        changed = True
+    if changed:
+        active_job = get_active_job()
+        save_job(
+            job["batch_id"],
+            job,
+            active=bool(active_job and active_job.get("batch_id") == job["batch_id"]),
+        )
+
+
 def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, Any]:
     events = _ensure_not_handed_over(batch_id)
     if request.action == "pickup":
@@ -2460,8 +2892,14 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
         if request.temperature_c is None:
             raise HTTPException(status_code=422, detail="Enter the measured handover temperature.")
         job = get_job(batch_id)
-        if job is None or not job.get("pickup_code"):
+        if job is None:
             raise HTTPException(status_code=409, detail="A recipient pickup code has not been generated.")
+        if not job.get("pickup_code"):
+            _ensure_handover_credentials(job)
+            raise HTTPException(
+                status_code=409,
+                detail="The recipient pickup code was refreshed. Ask the recipient to share the current code, then retry.",
+            )
         attempts = int(job.get("pickup_code_attempts", 0))
         if attempts >= 5:
             raise HTTPException(status_code=429, detail="Pickup code entry is locked after five failed attempts.")
@@ -2491,8 +2929,14 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
     if any(event["event_type"] == "RESCUE_REVOKED" for event in events):
         raise HTTPException(status_code=409, detail="This rescue was revoked; recipient handover is blocked.")
     job = get_job(batch_id)
-    if job is None or not job.get("delivery_pin"):
+    if job is None:
         raise HTTPException(status_code=409, detail="A recipient handover PIN has not been generated.")
+    if not job.get("delivery_pin"):
+        _ensure_handover_credentials(job)
+        raise HTTPException(
+            status_code=409,
+            detail="The recipient handover PIN was refreshed. Ask the recipient to share the current PIN, then retry.",
+        )
     attempts = int(job.get("delivery_pin_attempts", 0))
     if attempts >= 5:
         raise HTTPException(status_code=429, detail="PIN entry is locked after five failed attempts.")
@@ -2617,6 +3061,57 @@ def _audit_summary(batch_id: str) -> dict[str, Any]:
 @app.get("/api/demo/audit/{batch_id}")
 def get_demo_audit(batch_id: str) -> dict[str, Any]:
     return _audit_summary(batch_id)
+
+
+@app.get("/api/jobs/{job_id}/record.json", response_model=RecordData)
+def get_hotel_record(job_id: str, variant: str = "auto") -> RecordData:
+    try:
+        return build_record(job_id, variant)
+    except ValueError as exc:
+        status_code = 404 if str(exc).startswith("Demo job not found:") else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}/record.pdf")
+def download_hotel_record(job_id: str, variant: str = "auto") -> Response:
+    try:
+        record = build_record(job_id, variant)
+    except ValueError as exc:
+        status_code = 404 if str(exc).startswith("Demo job not found:") else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    canonical_record = json.dumps(
+        record.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    source_hash = hashlib.sha256(canonical_record.encode("utf-8")).hexdigest()
+    cached = get_record_pdf_cache(job_id, record.variant, source_hash)
+    if cached is None:
+        try:
+            pdf_bytes = render_pdf(record)
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
+        save_record_pdf_cache(
+            job_id,
+            record.variant,
+            source_hash,
+            record.generated_at,
+            pdf_hash,
+            pdf_bytes,
+        )
+    else:
+        pdf_bytes = cached["pdf_bytes"]
+        pdf_hash = cached["pdf_sha256"]
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{record.record_id}-{record.variant}.pdf"',
+            "X-Record-SHA256": pdf_hash,
+        },
+    )
 
 
 def _pdf_escape(value: str) -> str:

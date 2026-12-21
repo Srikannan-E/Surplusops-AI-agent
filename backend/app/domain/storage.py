@@ -81,6 +81,19 @@ def initialize_storage() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS record_pdf_cache (
+                batch_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                source_hash TEXT NOT NULL,
+                generated_at TEXT NOT NULL,
+                pdf_sha256 TEXT NOT NULL,
+                pdf_bytes BLOB NOT NULL,
+                PRIMARY KEY (batch_id, variant, source_hash)
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS allocations (
                 id TEXT PRIMARY KEY,
                 job_id TEXT NOT NULL,
@@ -126,6 +139,37 @@ def initialize_storage() -> None:
                 cached INTEGER NOT NULL DEFAULT 0,
                 fallback_reason TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS recipient_stats (
+                recipient_id TEXT PRIMARY KEY,
+                offers INTEGER NOT NULL DEFAULT 0,
+                accepts INTEGER NOT NULL DEFAULT 0,
+                declines INTEGER NOT NULL DEFAULT 0,
+                late_declines INTEGER NOT NULL DEFAULT 0,
+                response_count INTEGER NOT NULL DEFAULT 0,
+                avg_response_min REAL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS venue_stats (
+                venue_key TEXT PRIMARY KEY,
+                events INTEGER NOT NULL DEFAULT 0,
+                avg_estimate_kg REAL,
+                avg_actual_kg REAL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS job_memory_applied (
+                batch_id TEXT PRIMARY KEY,
+                updated_at TEXT NOT NULL
             )
             """
         )
@@ -259,8 +303,171 @@ def save_ai_call(
         )
 
 
+def get_recipient_stats() -> dict[str, dict[str, Any]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT recipient_id, offers, accepts, declines, late_declines,
+                   response_count, avg_response_min
+            FROM recipient_stats
+            """
+        ).fetchall()
+    return {row["recipient_id"]: dict(row) for row in rows}
+
+
+def get_venue_stats(venue_key: str) -> dict[str, Any] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            """
+            SELECT venue_key, events, avg_estimate_kg, avg_actual_kg
+            FROM venue_stats WHERE venue_key = ?
+            """,
+            (venue_key,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def record_job_memory(
+    batch_id: str,
+    recipient_interactions: list[dict[str, Any]],
+    venue_key: str,
+    estimate_kg: float | None,
+    actual_kg: float | None,
+) -> bool:
+    with _lock, _connect() as connection:
+        already_applied = connection.execute(
+            "SELECT 1 FROM job_memory_applied WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+        if already_applied:
+            return False
+        for interaction in recipient_interactions:
+            recipient_id = str(interaction["recipient_id"])
+            outcome = str(interaction["outcome"])
+            response_min = interaction.get("response_min")
+            current = connection.execute(
+                "SELECT offers, accepts, declines, late_declines, response_count, avg_response_min "
+                "FROM recipient_stats WHERE recipient_id = ?",
+                (recipient_id,),
+            ).fetchone()
+            values = dict(current) if current else {
+                "offers": 0,
+                "accepts": 0,
+                "declines": 0,
+                "late_declines": 0,
+                "response_count": 0,
+                "avg_response_min": None,
+            }
+            response_count = int(values["response_count"])
+            average = values["avg_response_min"]
+            if isinstance(response_min, (int, float)) and response_min >= 0:
+                average = (
+                    float(response_min)
+                    if average is None
+                    else (float(average) * response_count + float(response_min)) / (response_count + 1)
+                )
+                response_count += 1
+            connection.execute(
+                """
+                INSERT INTO recipient_stats
+                (recipient_id, offers, accepts, declines, late_declines, response_count, avg_response_min)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(recipient_id) DO UPDATE SET
+                    offers = excluded.offers,
+                    accepts = excluded.accepts,
+                    declines = excluded.declines,
+                    late_declines = excluded.late_declines,
+                    response_count = excluded.response_count,
+                    avg_response_min = excluded.avg_response_min
+                """,
+                (
+                    recipient_id,
+                    int(values["offers"]) + 1,
+                    int(values["accepts"]) + int(outcome == "accept"),
+                    int(values["declines"]) + int(outcome == "decline"),
+                    int(values["late_declines"]) + int(bool(interaction.get("late_decline"))),
+                    response_count,
+                    average,
+                ),
+            )
+        if venue_key:
+            row = connection.execute(
+                "SELECT events, avg_estimate_kg, avg_actual_kg FROM venue_stats WHERE venue_key = ?",
+                (venue_key,),
+            ).fetchone()
+            count = int(row["events"]) if row else 0
+            next_count = count + 1
+            old_estimate = row["avg_estimate_kg"] if row else None
+            old_actual = row["avg_actual_kg"] if row else None
+            avg_estimate = (
+                (float(old_estimate) * count + float(estimate_kg)) / next_count
+                if estimate_kg is not None and old_estimate is not None
+                else float(estimate_kg) if estimate_kg is not None
+                else old_estimate
+            )
+            avg_actual = (
+                (float(old_actual) * count + float(actual_kg)) / next_count
+                if actual_kg is not None and old_actual is not None
+                else float(actual_kg) if actual_kg is not None
+                else old_actual
+            )
+            connection.execute(
+                """
+                INSERT INTO venue_stats (venue_key, events, avg_estimate_kg, avg_actual_kg)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(venue_key) DO UPDATE SET
+                    events = excluded.events,
+                    avg_estimate_kg = excluded.avg_estimate_kg,
+                    avg_actual_kg = excluded.avg_actual_kg
+                """,
+                (venue_key, next_count, avg_estimate, avg_actual),
+            )
+        connection.execute(
+            "INSERT INTO job_memory_applied (batch_id, updated_at) VALUES (?, ?)",
+            (batch_id, utc_now()),
+        )
+        return True
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def get_record_pdf_cache(batch_id: str, variant: str, source_hash: str) -> dict[str, Any] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            """
+            SELECT generated_at, pdf_sha256, pdf_bytes
+            FROM record_pdf_cache WHERE batch_id = ? AND variant = ? AND source_hash = ?
+            """,
+            (batch_id, variant, source_hash),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "generated_at": row["generated_at"],
+        "pdf_sha256": row["pdf_sha256"],
+        "pdf_bytes": bytes(row["pdf_bytes"]),
+    }
+
+
+def save_record_pdf_cache(
+    batch_id: str,
+    variant: str,
+    source_hash: str,
+    generated_at: str,
+    pdf_sha256: str,
+    pdf_bytes: bytes,
+) -> None:
+    with _lock, _connect() as connection:
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO record_pdf_cache
+            (batch_id, variant, source_hash, generated_at, pdf_sha256, pdf_bytes)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (batch_id, variant, source_hash, generated_at, pdf_sha256, pdf_bytes),
+        )
 
 
 def create_record(service: str, payload: dict[str, Any], status: str = "SIMULATED_RECEIVED") -> dict[str, Any]:
@@ -295,6 +502,34 @@ def list_records(service: str, limit: int = 50) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+def delete_food_bank_event_notice(event_id: str) -> int:
+    with _lock, _connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, payload_json
+            FROM portal_records
+            WHERE service = ? AND status = 'SIMULATED_EVENT_NOTICE_SENT'
+            """,
+            ("uae-food-bank",),
+        ).fetchall()
+        matching_ids = [
+            row["id"]
+            for row in rows
+            if (
+                (payload := json.loads(row["payload_json"])).get("request_type") == "event_notice"
+                and payload.get("event_id") == event_id
+            )
+        ]
+        if not matching_ids:
+            return 0
+        placeholders = ",".join("?" for _ in matching_ids)
+        cursor = connection.execute(
+            f"DELETE FROM portal_records WHERE id IN ({placeholders})",
+            matching_ids,
+        )
+        return cursor.rowcount
 
 
 def list_all_records(limit: int = 250) -> list[dict[str, Any]]:
@@ -375,16 +610,18 @@ def add_event(
     }
 
 
-def list_events(batch_id: str, limit: int = 100) -> list[dict[str, Any]]:
+def list_events(batch_id: str, limit: int | None = 100) -> list[dict[str, Any]]:
     with _connect() as connection:
-        rows = connection.execute(
-            """
+        query = """
             SELECT id, batch_id, event_type, status, summary, metadata_json, created_at,
                    previous_hash, event_hash
-            FROM simulation_events WHERE batch_id = ? ORDER BY id ASC LIMIT ?
-            """,
-            (batch_id, limit),
-        ).fetchall()
+            FROM simulation_events WHERE batch_id = ? ORDER BY id ASC
+        """
+        params: tuple[Any, ...] = (batch_id,)
+        if limit is not None:
+            query += " LIMIT ?"
+            params = (batch_id, limit)
+        rows = connection.execute(query, params).fetchall()
     return [
         {
             "id": row["id"],

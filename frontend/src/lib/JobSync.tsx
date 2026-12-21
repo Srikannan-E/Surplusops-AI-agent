@@ -13,6 +13,11 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
   const jobRef = useRef<DemoJob | null>(null)
 
   const updateJob = useCallback((value: DemoJob) => {
+    const current = jobRef.current
+    if (
+      current?.batch_id === value.batch_id
+      && Date.parse(value.server_time) < Date.parse(current.server_time)
+    ) return
     jobRef.current = value
     setJob(value)
   }, [])
@@ -93,7 +98,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
             setReconnecting(true)
           }
         })
-    }, 1500)
+    }, 1000)
     return () => {
       active = false
       source.close()

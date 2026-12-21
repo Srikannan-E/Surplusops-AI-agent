@@ -31,6 +31,7 @@ export function EventHubPage() {
   const [locationStatus, setLocationStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
   const loadEvents = async () => {
     try {
@@ -51,6 +52,7 @@ export function EventHubPage() {
     setCoordinates(null)
     setLocationStatus('')
     setError('')
+    setNotice('')
     setShowForm(true)
   }
 
@@ -69,6 +71,7 @@ export function EventHubPage() {
       : null)
     setLocationStatus('')
     setError('')
+    setNotice('')
     setShowForm(true)
   }
 
@@ -78,6 +81,7 @@ export function EventHubPage() {
     if (!file) return
     setBusy(true)
     setError('')
+    setNotice('')
     try {
       const contentType = file.type || 'application/octet-stream'
       const isText = contentType.startsWith('text/')
@@ -122,6 +126,10 @@ export function EventHubPage() {
 
   const saveEvent = async (submitEvent: FormEvent<HTMLFormElement>) => {
     submitEvent.preventDefault()
+    if (!coordinates) {
+      setError('Capture pickup coordinates to enable the live weather check before saving this event.')
+      return
+    }
     if (menuItems.length && (!menuConfirmed || menuItems.some((item) => !item.confirmed))) {
       setError('Confirm the extracted menu details, or remove the menu and save this as a quick-rescue event.')
       return
@@ -148,6 +156,9 @@ export function EventHubPage() {
       const saved = editing ? await updateFoodEvent(editing.id, event) : await createFoodEvent(event)
       setEvents((current) => [saved, ...current.filter((item) => item.id !== saved.id)])
       setShowForm(false)
+      setNotice(editing
+        ? 'Event details updated. The Food Bank notice is only recorded when an event is first created.'
+        : 'Event saved. A simulated Food Bank notice with its food, contact, and pickup details is now in the Food Bank inbox.')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save this event.')
     } finally {
@@ -178,6 +189,10 @@ export function EventHubPage() {
       setError('A rescue is already in progress. Resume it before starting another intake.')
       return
     }
+    if (event && (event.location_latitude == null || event.location_longitude == null)) {
+      setError(`Add pickup coordinates to ${event.name} before starting a rescue so live weather can be checked.`)
+      return
+    }
     try {
       if (job.status === 'SEALED') await command('JOB_RESET', 'organiser')
       const query = new URLSearchParams()
@@ -202,6 +217,7 @@ export function EventHubPage() {
         {!showForm && <button className="simple-primary" onClick={beginCreate} type="button"><Plus size={17} />Create event</button>}
       </div>
       {error && <p className="simple-error" role="alert">{error}</p>}
+      {notice && <p className="result-banner" role="status">{notice}</p>}
       {rescueInProgress && <div className="active-rescue-banner"><span><strong>Rescue in progress</strong><small>{job?.event_name} · {job?.status.replaceAll('_', ' ').toLowerCase()}</small></span><button className="simple-primary" onClick={() => navigate('/intake')} type="button">Resume rescue</button></div>}
       {showForm ? <form className="event-edit-form" onSubmit={(event) => void saveEvent(event)}>
         <div className="event-edit-header"><h2>{editing ? 'Edit event' : 'New event'}</h2><button className="simple-secondary" onClick={() => setShowForm(false)} type="button">Cancel</button></div>
@@ -210,10 +226,12 @@ export function EventHubPage() {
           <label>Venue<input required value={draft.venue} onChange={(event) => setDraft({ ...draft, venue: event.target.value })} /></label>
           <label>Person in charge · phone<input required value={draft.contact} onChange={(event) => setDraft({ ...draft, contact: event.target.value })} placeholder="Name · mobile number" /></label>
           <label className="event-location-field">Pickup address<input required value={draft.pickup_location} onChange={(event) => setDraft({ ...draft, pickup_location: event.target.value })} placeholder="Building, entrance, loading bay" /></label>
-          <button className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />Use device location</button>
+          <button aria-label="Capture required pickup coordinates" className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />{coordinates ? 'Refresh device location' : 'Use device location'}</button>
         </div>
         {locationStatus && <p className="location-status" role="status">{locationStatus}</p>}
-        {coordinates && <p className="location-status">Coordinates: {coordinates.latitude.toFixed(5)}, {coordinates.longitude.toFixed(5)} · optional context</p>}
+        {coordinates
+          ? <p className="location-status">Weather location: {coordinates.latitude.toFixed(5)}, {coordinates.longitude.toFixed(5)}</p>
+          : <p className="location-status">Pickup coordinates are required for live weather checks.</p>}
         <div className="event-menu-tools">
           <div><strong>Menu</strong><small>Optional. Small events can use Quick rescue without a saved menu.</small></div>
           <input ref={menuInput} accept=".csv,.pdf,.docx,image/*" className="visually-hidden" onChange={(event) => void extractMenu(event)} type="file" />

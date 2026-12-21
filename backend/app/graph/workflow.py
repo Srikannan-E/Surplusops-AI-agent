@@ -27,6 +27,8 @@ class RescueState(TypedDict, total=False):
     allergens_from_menu: list[str]
     halal_status: str
     remaining_safe_minutes: int
+    safe_window_remaining_seconds: int
+    safe_window_expires_at: str
     pickup_eta_minutes: int
     safety_buffer_minutes: int
     food_bank_response: str
@@ -86,6 +88,10 @@ def route_after_safety(state: RescueState) -> Literal["food_bank", "fallback"]:
 
 
 def offer_food_bank(state: RescueState) -> RescueState:
+    remaining_seconds = int(state.get("safe_window_remaining_seconds", state["remaining_safe_minutes"] * 60))
+    expiry = state.get("safe_window_expires_at") or (
+        datetime.now(timezone.utc) + timedelta(seconds=remaining_seconds)
+    ).isoformat()
     record = offer_to_food_bank(
         batch_id=state["batch_id"],
         venue_name=state["venue_name"],
@@ -100,6 +106,8 @@ def offer_food_bank(state: RescueState) -> RescueState:
         ready_at=state["collection_deadline"],
         estimated_pickup_at=state.get("estimated_pickup_at", state["collection_deadline"]),
         pickup_location=state["pickup_location"],
+        safe_window_remaining_seconds=remaining_seconds,
+        safe_window_expires_at=expiry,
     )
     return {
         "selected_recipient": "uae-food-bank",
@@ -113,6 +121,10 @@ def route_after_food_bank(state: RescueState) -> Literal["dispatch", "charity"]:
 
 
 def offer_charity(state: RescueState) -> RescueState:
+    remaining_seconds = int(state.get("safe_window_remaining_seconds", state["remaining_safe_minutes"] * 60))
+    expiry = state.get("safe_window_expires_at") or (
+        datetime.now(timezone.utc) + timedelta(seconds=remaining_seconds)
+    ).isoformat()
     record = offer_to_charity(
         batch_id=state["batch_id"],
         food_summary=state["food_summary"],
@@ -122,6 +134,8 @@ def offer_charity(state: RescueState) -> RescueState:
         location=state["charity_location"],
         required_until=state["collection_deadline"],
         estimated_pickup_at=state.get("estimated_pickup_at", state["collection_deadline"]),
+        safe_window_remaining_seconds=remaining_seconds,
+        safe_window_expires_at=expiry,
     )
     return {
         "selected_recipient": "registered-charity",

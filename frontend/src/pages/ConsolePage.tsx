@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle,
@@ -9,7 +9,7 @@ import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
   getApiBase, getFoodEvents, getJob, getAIHealth, getHotelRecord,
-  sendSurpriseUpdate, selectFoodEvent,
+  buildPortalShareHref, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey, sendSurpriseUpdate, selectFoodEvent,
 } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, EventAnalysis, EventMenuItem, FoodEvent, HotelRecordData, JobEvent } from '../types'
@@ -48,20 +48,208 @@ const getOutcome = (job: DemoJob) =>
 const formatClock = (totalSeconds: number) =>
   `${String(Math.floor(totalSeconds / 60)).padStart(2, '0')}:${String(totalSeconds % 60).padStart(2, '0')}`
 
+const TIMER_FULL_SECONDS = 3600
+
+function timerPaint(remainingSeconds: number) {
+  const ratio = Math.max(0, Math.min(1, remainingSeconds / TIMER_FULL_SECONDS))
+  const mix = (from: [number, number, number], to: [number, number, number], amount: number) => {
+    const t = Math.max(0, Math.min(1, amount))
+    const channel = (index: number) => Math.round(from[index] + (to[index] - from[index]) * t)
+    return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`
+  }
+  const green: [number, number, number] = [46, 150, 96]
+  const amber: [number, number, number] = [224, 140, 42]
+  const red: [number, number, number] = [196, 62, 54]
+  const ended = remainingSeconds <= 0
+  const low = !ended && remainingSeconds <= 900
+  const color = ended || low
+    ? 'rgb(196, 62, 54)'
+    : ratio >= 0.66
+      ? mix(amber, green, (ratio - 0.66) / 0.34)
+      : mix(red, amber, (ratio - 0.25) / 0.41)
+  return {
+    color,
+    arc: ended ? 100 : ratio * 100,
+    level: ended ? 'ended' : low ? 'low' : ratio > 0.66 ? 'high' : 'mid',
+  }
+}
+
+function useLiveRemainingSeconds(job: DemoJob) {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [job.batch_id])
+  void tick
+  const serverMs = Date.parse(job.server_time)
+  const elapsedSeconds = Number.isFinite(serverMs) ? Math.max(0, (Date.now() - serverMs) / 1000) : 0
+  const speed = job.clock_speed > 0 ? job.clock_speed : 1
+  return Math.max(0, Math.round(job.remaining_safe_seconds - elapsedSeconds * speed))
+}
+
+function rescueHero(job: DemoJob) {
+  if (job.status === 'HUMAN_TAKEOVER' || job.human_takeover) {
+    return {
+      title: 'Rescue in progress: A person has taken over',
+      mobile: 'Human review',
+      caption: 'A person is placing this food',
+      mobileCaption: 'Person alerted',
+    }
+  }
+  if (job.status === 'COMPOST_REQUESTED') {
+    return {
+      title: job.scenario === 'nobody_accepts'
+        ? 'Rescue in progress: Nobody could take it'
+        : 'Rescue in progress: Compost is scheduled',
+      mobile: 'Food Rescue',
+      caption: 'Collection code is ready to share',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.status === 'PICKED_UP') {
+    return {
+      title: 'Rescue in progress: On the way',
+      mobile: 'Food Rescue',
+      caption: 'Time left to finish the handover',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.status === 'ACCEPTED') {
+    return {
+      title: 'Rescue in progress: Pickup is booked',
+      mobile: 'Food Rescue',
+      caption: 'Time left to hand it over safely',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.scenario === 'bigger_expected') {
+    return {
+      title: 'Rescue in progress: More than expected',
+      mobile: 'Food Rescue',
+      caption: 'Time left to place the extra food',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.scenario === 'nobody_accepts') {
+    return {
+      title: 'Rescue in progress: Still finding a home',
+      mobile: 'Food Rescue',
+      caption: 'Time left to place it safely',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.scenario === 'decline_then_recover') {
+    return {
+      title: 'Rescue in progress: Asking the next partner',
+      mobile: 'Food Rescue',
+      caption: 'Time left to place it safely',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.scenario === 'nothing_left') {
+    return {
+      title: 'Rescue in progress: Checking what is left',
+      mobile: 'Food Rescue',
+      caption: 'Time left to confirm the outcome',
+      mobileCaption: 'Visual timer',
+    }
+  }
+  return {
+    title: 'Rescue in progress: Finding a home',
+    mobile: 'Food Rescue',
+    caption: 'Time left to place it safely',
+    mobileCaption: 'Visual timer',
+  }
+}
+
+function offerOutcome(job: DemoJob, matcher: RegExp) {
+  const match = [...job.events].reverse().find((event) =>
+    ['OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED'].includes(event.type)
+    && matcher.test(`${event.payload.recipient ?? ''} ${event.summary}`),
+  )
+  if (!match) return 'none' as const
+  return match.type === 'OFFER_DECLINED' ? 'declined' as const : 'accepted' as const
+}
+
 const isDuplicateEvent = (event: JobEvent, index: number, events: JobEvent[]) =>
   event.type === 'SCENARIO_SELECTED' || events.findIndex((c) => c.type === event.type && c.summary === event.summary) !== index
 
-function PortalLinks({ showQr }: { showQr: boolean }) {
-  const links = [['Food Bank', '/portal/food-bank'], ['Charity', '/portal/charity'], ['Compost', '/portal/compost']] as const
+function readPortalCapabilities(batchId: string): Record<string, string> {
+  const key = portalCapabilityStorageKey(batchId)
+  const rawCapabilities = window.localStorage.getItem(key)
+  if (!rawCapabilities) return {}
+  try {
+    const parsed: unknown = JSON.parse(rawCapabilities)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    return Object.fromEntries(
+      Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    )
+  } catch {
+    window.localStorage.removeItem(key)
+    return {}
+  }
+}
+
+function PortalLinks({
+  showQr, batchId, canRecover, recovering, recoveryError, onRecover,
+}: {
+  showQr: boolean
+  batchId: string
+  canRecover: boolean
+  recovering: boolean
+  recoveryError: string
+  onRecover: () => void
+}) {
+  const [capabilities, setCapabilities] = useState(() => readPortalCapabilities(batchId))
+  useEffect(() => {
+    const refresh = () => setCapabilities(readPortalCapabilities(batchId))
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === portalCapabilityStorageKey(batchId)) refresh()
+    }
+    window.addEventListener(portalCapabilitiesUpdatedEvent, refresh)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener(portalCapabilitiesUpdatedEvent, refresh)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [batchId])
+  const links = [
+    ['Food Bank', '/portal/food-bank', capabilities.food_bank],
+    ['Driver', '/portal/food-bank?tab=collection', capabilities.driver],
+    ['Charity', '/portal/charity', capabilities.charity],
+    ['Compost', '/portal/compost', capabilities.compost],
+  ] as const
   return (
-    <div className="simple-portal-links">
-      {links.map(([label, path]) => (
+    <div className="simple-portal-links" aria-label="Shareable partner portal links">
+      {links.map(([label, path, capability]) => {
+        const href = capability ? buildPortalShareHref(path, batchId, capability) : path
+        return (
         <div className="simple-portal-link" key={path}>
-          {showQr && <QRCodeSVG aria-label={`${label} portal QR code`} value={`${window.location.origin}${path}`} size={64} />}
+          {showQr && (capability
+            ? <QRCodeSVG aria-label={`${label} portal QR code`} value={`${window.location.origin}${href}`} size={72} />
+            : <span className="portal-qr-pending">QR after confirmation</span>)}
           <span>{label}</span>
-          <a href={path} target="_blank" rel="noreferrer">Open</a>
+          {capability
+            ? <a href={href} target="_blank" rel="noreferrer">Open ↗</a>
+            : <span aria-label={`${label} link available after chef confirmation`}>Link after confirmation</span>}
         </div>
-      ))}
+      )})}
+      {['food_bank', 'driver', 'charity', 'compost'].some((scope) => !capabilities[scope]) && (
+        <>
+          <p className="portal-links-pending" role="status">
+            {canRecover
+              ? 'Secure links are missing for this confirmed rescue. Restore them to open partner screens.'
+              : 'Secure links are issued after chef confirmation.'}
+          </p>
+          {canRecover && (
+            <button className="simple-secondary portal-links-recover" disabled={recovering} onClick={onRecover} type="button">
+              {recovering ? 'Restoring secure links…' : 'Restore links for this rescue'}
+            </button>
+          )}
+          {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
+        </>
+      )}
+      <small>Share links with the partner and mentors. No sign-in is required; each link is limited to this job and portal.</small>
     </div>
   )
 }
@@ -668,7 +856,9 @@ function StartView({ job }: { job: DemoJob }) {
       ) : (
         <>
           <p className="safety-confirm-copy">Confirm 100% untouched, back-of-house food with known handling history.</p>
-          <button className="simple-primary" disabled={pending || !selected.length} onClick={() => void submit()} type="button">Confirm and find a home</button>
+          <button className="simple-primary" disabled={pending || !selected.length} onClick={() => void submit()} type="button">
+            {pending ? 'Starting rescue…' : 'Confirm and find a home'}
+          </button>
         </>
       )}
       {formError && <p className="simple-error" role="alert">{formError}</p>}
@@ -684,7 +874,10 @@ function StartView({ job }: { job: DemoJob }) {
         <label>Pickup address<input required value={quickDetails.pickupLocation} onChange={(e) => setQuickDetails({ ...quickDetails, pickupLocation: e.target.value })} /></label>
         <button aria-label="Capture required pickup coordinates" className="simple-secondary" onClick={captureLocation} type="button"><MapPin size={16} />{pickupCoordinates ? 'Refresh device location' : 'Use device location'}</button>
         {pickupCoordinates && <p className="location-status" role="status">Coordinates captured · {pickupCoordinates.latitude.toFixed(5)}, {pickupCoordinates.longitude.toFixed(5)}</p>}
-        <input ref={quickPhotoInput} accept="image/*" capture="environment" className="visually-hidden" multiple onChange={(e) => setQuickPhotos((c) => [...c, ...Array.from(e.currentTarget.files ?? [])].slice(0, 3))} type="file" />
+        <input ref={quickPhotoInput} accept="image/*" capture="environment" className="visually-hidden" multiple onChange={(e) => {
+          const files = Array.from(e.currentTarget.files ?? [])
+          setQuickPhotos((current) => [...current, ...files].slice(0, 3))
+        }} type="file" />
         <button className="simple-secondary" onClick={() => quickPhotoInput.current?.click()} type="button"><Camera size={16} />Add food photo</button>
         <label className="quick-food-description">Food details<textarea rows={2} value={quickDetails.foodDescription} onChange={(e) => setQuickDetails({ ...quickDetails, foodDescription: e.target.value })} /></label>
         <label>Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(e) => setSurplusWeightKg(e.target.value)} /></label>
@@ -715,38 +908,69 @@ function getEarlierAttempts(job: DemoJob) {
   )
 }
 
+function TicketBinIcon() {
+  return (
+    <svg aria-hidden="true" className="ticket-bin-icon" fill="none" height="26" viewBox="0 0 24 24" width="26">
+      <path d="M5 7h14l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H8a1.8 1.8 0 0 1-1.8-1.6L5 7Z" fill="#77868d" />
+      <path d="M4 5.5h16M9.5 3.5h5" stroke="#77868d" strokeLinecap="round" strokeWidth="1.8" />
+      <path d="M12 10.6 13.7 13h-3.4L12 10.6Zm-2.1 3.7-1.1 1.9h2.3m1.8 0h2.3l-1.1-1.9" stroke="#fff" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.35" />
+    </svg>
+  )
+}
+
+function WeatherCloudIcon({ size = 62 }: { size?: number }) {
+  const gradientId = useId()
+  return (
+    <svg aria-hidden="true" className="weather-illustration" height={size} viewBox="0 0 64 64" width={size}>
+      <defs>
+        <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor="#d5e1e8" />
+          <stop offset="100%" stopColor="#9fb3c2" />
+        </linearGradient>
+      </defs>
+      <circle cx="38" cy="24" fill="#b4c6d2" r="10" />
+      <path d="M19 40h26a9 9 0 0 0 1.4-17.9A12 12 0 0 0 23.3 20a9.5 9.5 0 0 0-4.3 20Z" fill={`url(#${gradientId})`} />
+      <g fill="#5893e0">
+        <path d="M23 45c-.8 1.8-1.5 3.1-1.5 4a1.5 1.5 0 0 0 3 0c0-.9-.7-2.2-1.5-4Z" />
+        <path d="M32 45c-.8 1.8-1.5 3.1-1.5 4a1.5 1.5 0 0 0 3 0c0-.9-.7-2.2-1.5-4Z" />
+        <path d="M41 45c-.8 1.8-1.5 3.1-1.5 4a1.5 1.5 0 0 0 3 0c0-.9-.7-2.2-1.5-4Z" />
+        <path d="M27.5 51c-.8 1.8-1.5 3.1-1.5 4a1.5 1.5 0 0 0 3 0c0-.9-.7-2.2-1.5-4Z" />
+        <path d="M36.5 51c-.8 1.8-1.5 3.1-1.5 4a1.5 1.5 0 0 0 3 0c0-.9-.7-2.2-1.5-4Z" />
+      </g>
+    </svg>
+  )
+}
+
 function ProcessLadder({ job }: { job: DemoJob }) {
   const has = (types: string[]) => job.events.some((e) => types.includes(e.type))
-  const responseFrom = (matcher: RegExp) =>
-    job.events.some((e) => ['OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED'].includes(e.type) && matcher.test(String(e.payload.recipient ?? '')))
-
+  const foodBank = offerOutcome(job, /food bank/i)
+  const charity = offerOutcome(job, /charity/i)
   const sealed = job.status === 'SEALED' || has(['AUDIT_SEALED'])
   const noSurplus = job.outcome === 'no_surplus'
   const chefDone = has(['CHEF_CONFIRMED', 'SURPLUS_CONFIRMED']) || noSurplus
-  const charityChosen = job.selected_recipient.toLowerCase().includes('charity')
+  const pickupDone = has(['DELIVERY_CONFIRMED'])
   const compostStarted = job.status === 'COMPOST_REQUESTED' || has(['COMPOST_REQUESTED'])
   const compostDone = has(['COMPOST_CONFIRMED'])
   const humanStarted = has(['ESCALATED', 'HUMAN_TAKEOVER'])
   const humanDone = job.status === 'HUMAN_TAKEOVER' || has(['HUMAN_TAKEOVER'])
-
-  const activeStage = humanStarted && !humanDone ? 7
-    : job.status === 'DRAFT' ? (job.event_id ? 2 : 0)
-      : job.status === 'OFFERING' ? (job.current_tier === 2 ? 4 : 3)
-        : ['ACCEPTED', 'PICKED_UP'].includes(job.status) ? 5
-          : job.status === 'COMPOST_REQUESTED' ? 6
-            : job.status === 'HUMAN_TAKEOVER' ? 7
-              : job.status === 'SEALED' ? 8 : 2
+  const currentLabel = humanStarted && !humanDone ? '8 Person'
+    : compostStarted && !compostDone ? 'Compost'
+      : ['ACCEPTED', 'PICKED_UP'].includes(job.status) && !pickupDone ? 'Pickup'
+        : job.status === 'OFFERING' && job.current_tier === 2 ? 'Charity'
+          : job.status === 'OFFERING' ? 'Food Bank'
+            : !chefDone ? 'Chef'
+              : !sealed ? '9 Hotel' : ''
 
   const stages = [
-    { label: 'Event', detail: 'Event menu saved and selected', done: Boolean(job.event_id), needed: true },
-    { label: 'Heads-up', detail: job.heads_up_sent ? 'Estimate sent to Food Bank' : 'Optional before service', done: Boolean(job.heads_up_sent) || noSurplus, needed: Boolean(job.heads_up_sent) },
-    { label: 'Chef', detail: noSurplus ? 'No surplus' : chefDone ? `${job.estimated_weight_kg} kg confirmed` : 'End-of-service check pending', done: chefDone, needed: true },
-    { label: 'Food Bank', detail: responseFrom(/food bank/i) ? 'Response recorded' : 'First recipient rung', done: responseFrom(/food bank/i), needed: !noSurplus },
-    { label: 'Charity', detail: responseFrom(/charity/i) ? 'Response recorded' : 'Used if Food Bank declines', done: responseFrom(/charity/i), needed: charityChosen || job.current_tier === 2 || responseFrom(/charity/i) },
-    { label: 'Pickup', detail: has(['DELIVERY_CONFIRMED']) ? 'Handover complete' : 'After a recipient accepts', done: has(['DELIVERY_CONFIRMED']), needed: has(['COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED']) || ['ACCEPTED', 'PICKED_UP'].includes(job.status) },
-    { label: 'Compost', detail: compostDone ? 'Collection confirmed' : compostStarted ? 'Scheduled compost booking' : 'Last-resort booking', done: compostDone, needed: compostStarted },
-    { label: '8 Person', detail: humanDone ? 'Human takeover recorded' : humanStarted ? 'Alert raised; takeover available' : 'Escalation rung', done: humanDone, needed: humanStarted },
-    { label: '9 Hotel', detail: sealed ? 'Record sealed' : 'Sealed when route completes', done: sealed, needed: true },
+    { label: 'Event', detail: job.event_name ? `${job.event_name} is the active event` : 'Event menu saved and selected', done: Boolean(job.event_id || job.event_name), declined: false, skipped: false, doneLabel: 'Menu' },
+    { label: 'Heads-up', detail: job.heads_up_sent ? 'Estimate sent to Food Bank' : 'No heads-up was sent for this scenario', done: Boolean(job.heads_up_sent), declined: false, skipped: !job.heads_up_sent && (chefDone || noSurplus), doneLabel: 'Done' },
+    { label: 'Chef', detail: noSurplus ? 'No surplus remained' : chefDone ? `${job.estimated_weight_kg} kg confirmed` : 'End-of-service check pending', done: chefDone, declined: false, skipped: false, doneLabel: noSurplus ? 'None' : `${job.estimated_weight_kg}kg` },
+    { label: 'Food Bank', detail: foodBank === 'accepted' ? 'Food Bank accepted' : foodBank === 'declined' ? 'Food Bank declined' : 'First recipient rung', done: foodBank === 'accepted', declined: foodBank === 'declined', skipped: noSurplus, doneLabel: 'Done' },
+    { label: 'Charity', detail: charity === 'accepted' ? 'Charity accepted' : charity === 'declined' ? 'Charity declined' : 'Used when Food Bank cannot take it', done: charity === 'accepted', declined: charity === 'declined', skipped: noSurplus || (foodBank === 'accepted' && charity === 'none' && !compostStarted), doneLabel: 'Done' },
+    { label: 'Pickup', detail: pickupDone ? 'Handover complete' : 'After a recipient accepts', done: pickupDone, declined: false, skipped: noSurplus || (compostStarted && !pickupDone), doneLabel: 'Done' },
+    { label: 'Compost', detail: compostDone ? 'Collection confirmed' : compostStarted ? 'Scheduled compost booking' : 'Last resort for this scenario', done: compostDone, declined: false, skipped: (pickupDone || noSurplus) && !compostStarted, doneLabel: 'Done' },
+    { label: '8 Person', detail: humanDone ? 'Human takeover recorded' : humanStarted ? 'Alert raised; takeover available' : 'Only if this scenario needs a person', done: humanDone, declined: false, skipped: (sealed || pickupDone || compostDone) && !humanStarted, doneLabel: 'Done' },
+    { label: '9 Hotel', detail: sealed ? 'Record sealed' : 'Sealed when this route completes', done: sealed, declined: false, skipped: false, doneLabel: 'Done' },
   ]
 
   return (
@@ -754,15 +978,18 @@ function ProcessLadder({ job }: { job: DemoJob }) {
       <h2>Process Timeline</h2>
       <ol className="process-ladder">
         {stages.map((stage, index) => {
-          const state = stage.done ? 'done' : index === activeStage ? 'current' : !stage.needed && sealed ? 'not-needed' : index < activeStage ? 'not-needed' : 'waiting'
-          const status = state === 'done' ? (index === 0 ? 'Menu' : index === 2 ? `${job.estimated_weight_kg}kg` : 'Done')
-            : state === 'not-needed' ? 'Done' : state === 'current' ? 'Now' : 'Wait'
+          const state = stage.done ? 'done' : stage.declined ? 'declined' : stage.label === currentLabel ? 'current' : stage.skipped ? 'skipped' : 'waiting'
+          const status = state === 'done' ? stage.doneLabel : state === 'declined' ? 'No' : state === 'current' ? 'Now' : state === 'skipped' ? 'Skip' : 'Wait'
           return (
             <li className={`process-ladder-step process-${state}`} key={stage.label} title={stage.detail}>
               <span aria-hidden="true" className="process-marker">
-                {state === 'done' ? <Check size={10} strokeWidth={2.75} /> : state === 'not-needed' ? '−' : state === 'current' && index === 7 ? '!' : index + 1}
+                {state === 'done' ? <Check size={10} strokeWidth={2.75} /> : state === 'declined' ? <X size={9} strokeWidth={2.75} /> : state === 'skipped' ? '−' : state === 'current' && stage.label === '8 Person' ? '!' : index + 1}
               </span>
-              <span className="process-step-name">{stage.label}</span>
+              <span className="process-step-name">
+                {stage.label.startsWith('8 ') || stage.label.startsWith('9 ')
+                  ? <><span className="step-num-prefix">{stage.label.slice(0, 2)}</span>{stage.label.slice(2)}</>
+                  : stage.label}
+              </span>
               <span className="process-state-label">{status}</span>
             </li>
           )
@@ -785,6 +1012,9 @@ function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) 
   }, [tab, job.batch_id])
 
   const timeline = job.events.filter((e, i) => !isDuplicateEvent(e, i, job.events))
+  const judgementTimeline = [...timeline].reverse().filter((event) =>
+    ['JUDGEMENT_OPTIONS', 'JUDGEMENT_PARTNER_REPLY', 'JUDGEMENT_SURPRISE_UPDATE', 'PLAN_STEP', 'TOOL_CALL', 'POLICY_BLOCK', 'FALLBACK'].includes(event.type),
+  )
   return (
     <div className="simple-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside aria-label="Details" aria-modal="true" className="simple-drawer" role="dialog">
@@ -802,6 +1032,12 @@ function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) 
         <div aria-labelledby={`details-tab-${tab.toLowerCase()}`} role="tabpanel">
           {tab === 'Timeline' && (
             <section className="details-content">
+              {judgementTimeline.length > 0 && (
+                <section aria-label="What the agent considered" className="agent-decision-trace">
+                  <h3>What the agent considered</h3>
+                  {judgementTimeline.map((event) => <AgentDecisionTrace event={event} key={`${event.id}-${event.seq}`} />)}
+                </section>
+              )}
               <h3>Timeline</h3>
               <ol className="details-timeline">
                 {[...timeline].reverse().map((event) => (
@@ -859,10 +1095,78 @@ function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) 
   )
 }
 
+function AgentDecisionTrace({ event }: { event: JobEvent }) {
+  const options = Array.isArray(event.payload.options_considered)
+    ? event.payload.options_considered.filter((option): option is Record<string, unknown> =>
+      typeof option === 'object' && option !== null && !Array.isArray(option),
+    )
+    : []
+  const display = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+  const chosen = display(event.payload.chosen_option ?? event.payload.chosen_action)
+  const history = display(event.payload.used_history)
+  const name = display(event.payload.name)
+  const fallback = event.payload.fallback === true
+
+  return <article className="agent-decision-entry">
+    <div className="agent-decision-heading">
+      <strong>{event.type === 'TOOL_CALL' ? name || 'Tool call' : event.type.replaceAll('_', ' ').toLowerCase()}</strong>
+      <time dateTime={event.ts}>{new Date(event.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+    </div>
+    {chosen && <p><strong>Chosen:</strong> {chosen}</p>}
+    {typeof event.payload.rationale === 'string' && <p>{event.payload.rationale}</p>}
+    {options.length > 0 && (
+      <ul className="agent-decision-options">
+        {options.map((option, index) => {
+          const optionName = display(option.recipient ?? option.action ?? option.id) || `Option ${index + 1}`
+          const optionId = display(option.id ?? option.action)
+          const quantity = display(option.quantity_kg)
+          const eta = display(option.eta_minutes)
+          const risks = Array.isArray(option.risk_notes) ? option.risk_notes.filter((risk): risk is string => typeof risk === 'string') : []
+          const isChosen = Boolean(chosen && (chosen === optionId || chosen === optionName))
+          return <li className={isChosen ? 'agent-option-chosen' : ''} key={`${optionId}-${optionName}-${index}`}>
+            <strong>{optionName}</strong>
+            {quantity && <span>{quantity} kg</span>}
+            {eta && <span>ETA {eta} min</span>}
+            {typeof option.fits_window === 'boolean' && <span>{option.fits_window ? 'Fits window' : 'Outside window'}</span>}
+            {typeof option.legal === 'boolean' && <span>{option.legal ? 'Allowed' : 'Blocked'}</span>}
+            {risks.map((risk) => <small key={risk}>{risk}</small>)}
+          </li>
+        })}
+      </ul>
+    )}
+    {history && <p className="agent-decision-history"><strong>Used history:</strong> {history}</p>}
+    {(event.payload.provider || event.payload.model || event.payload.latency_ms != null) && (
+      <small className="agent-decision-meta">
+        {display(event.payload.provider) || 'provider unavailable'} · {display(event.payload.model) || 'model unavailable'}
+        {event.payload.latency_ms != null && ` · ${display(event.payload.latency_ms)} ms`}
+        {event.payload.prompt_tokens != null && ` · ${display(event.payload.prompt_tokens)} prompt tokens`}
+        {event.payload.output_tokens != null && ` · ${display(event.payload.output_tokens)} output tokens`}
+        {event.payload.cached === true ? ' · cached' : ''}
+        {fallback ? ' · deterministic fallback' : ''}
+      </small>
+    )}
+  </article>
+}
+
 function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
   const { command, pending } = useJobSync()
-  const [showQr, setShowQr] = useState(false)
+  const [showQr, setShowQr] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [recoveryError, setRecoveryError] = useState('')
+  const hasChefConfirmation = job.events.some((event) => event.type === 'CHEF_CONFIRMED' && event.actor === 'chef')
+  const restorePortalLinks = async () => {
+    setRecoveryError('')
+    try {
+      await command('CHEF_CONFIRMED', 'chef', {
+        dishes: job.dishes,
+        untouched_confirmed: job.untouched_confirmed,
+        handling_history_confirmed: job.handling_history_confirmed === true,
+        estimated_weight_kg: job.estimated_weight_kg,
+      })
+    } catch (cause) {
+      setRecoveryError(cause instanceof Error ? cause.message : 'Could not restore the portal links.')
+    }
+  }
   return (
     <div className="simple-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside aria-label="Demo controls" aria-modal="true" className="simple-drawer compact-drawer" role="dialog">
@@ -870,6 +1174,18 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
           <h2>Demo controls</h2>
           <button aria-label="Close demo controls" className="simple-close" onClick={onClose} type="button">×</button>
         </div>
+        <section className="simple-control-section simple-other-screens">
+          <h3>Other screens · Share links &amp; QR</h3>
+          <PortalLinks
+            batchId={job.batch_id}
+            canRecover={hasChefConfirmation}
+            onRecover={() => void restorePortalLinks()}
+            recoveryError={recoveryError}
+            recovering={pending}
+            showQr={showQr}
+          />
+          <label className="simple-qr-toggle"><input checked={showQr} onChange={(e) => setShowQr(e.target.checked)} type="checkbox" />Show QR codes</label>
+        </section>
         <section className="simple-control-section">
           <h3>Pick a story</h3>
           <div className="simple-story-list">
@@ -885,11 +1201,6 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
               <button aria-pressed={job.clock_speed === speed} className="simple-story" disabled={pending} key={speed} onClick={() => void command('DEMO_CLOCK_CHANGED', 'organiser', { speed })} type="button">{speed === 1 ? 'Real time' : '60x sped up'}</button>
             ))}
           </div>
-        </section>
-        <section className="simple-control-section">
-          <h3>Other screens</h3>
-          <PortalLinks showQr={showQr} />
-          <label className="simple-qr-toggle"><input checked={showQr} onChange={(e) => setShowQr(e.target.checked)} type="checkbox" />Show QR codes</label>
         </section>
         <div className="simple-reset-menu">
           <button aria-expanded={menuOpen} className="simple-secondary" onClick={() => setMenuOpen((o) => !o)} type="button">…</button>
@@ -909,6 +1220,8 @@ function WorkingView({ job }: { job: DemoJob }) {
 
   const compostRequested = job.status === 'COMPOST_REQUESTED'
   const handoverReady = ['ACCEPTED', 'PICKED_UP'].includes(job.status)
+  const compostRequestCount = job.events.filter((event) => event.type === 'COMPOST_REQUESTED').length
+  const pickupAcceptCount = job.events.filter((event) => event.type === 'OFFER_ACCEPTED' || event.type === 'OFFER_PARTIALLY_ACCEPTED').length
 
   useEffect(() => {
     if (!compostRequested) return
@@ -917,7 +1230,7 @@ function WorkingView({ job }: { job: DemoJob }) {
       .then((r) => active && setCompostCredentials({ batchId: job.batch_id, code: r.verification_code }))
       .catch((c: unknown) => active && setCompostCredentials({ batchId: job.batch_id, error: c instanceof Error ? c.message : 'Unavailable' }))
     return () => { active = false }
-  }, [compostRequested, job.batch_id])
+  }, [compostRequested, job.batch_id, compostRequestCount, job.compost_scheduled_at])
 
   useEffect(() => {
     if (!handoverReady) return
@@ -926,11 +1239,12 @@ function WorkingView({ job }: { job: DemoJob }) {
       .then((r) => active && setRecipientCredentials({ batchId: job.batch_id, code: r.pickup_code }))
       .catch((c: unknown) => active && setRecipientCredentials({ batchId: job.batch_id, error: c instanceof Error ? c.message : 'Unavailable' }))
     return () => { active = false }
-  }, [handoverReady, job.batch_id, recipientCredentialRetry])
+  }, [handoverReady, job.batch_id, pickupAcceptCount, recipientCredentialRetry])
 
-  const compostCredential = compostCredentials?.batchId === job.batch_id ? compostCredentials : null
-  const recipientCredential = recipientCredentials?.batchId === job.batch_id ? recipientCredentials : null
-  const remaining = job.remaining_safe_seconds
+  const compostCredential = compostRequested && compostCredentials?.batchId === job.batch_id ? compostCredentials : null
+  const recipientCredential = handoverReady && recipientCredentials?.batchId === job.batch_id ? recipientCredentials : null
+  const remaining = useLiveRemainingSeconds(job)
+  const hero = rescueHero(job)
   const latest = [...job.events].reverse().find((e) => e.type !== 'SCENARIO_SELECTED')
   const earlier = getEarlierAttempts(job)
   const escalation = job.events.some((e) => e.type === 'ESCALATED')
@@ -946,18 +1260,23 @@ function WorkingView({ job }: { job: DemoJob }) {
     ['OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED', 'REPLAN', 'COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED', 'RESCUE_PLAN_CANCELLED', 'COMPOST_REQUESTED', 'COMPOST_CONFIRMED', 'ESCALATED', 'HUMAN_TAKEOVER'].includes(e.type),
   ).slice(-5).reverse()
 
-  const timerArc = Math.max(14, Math.min(100, (remaining / 3600) * 100))
+  const timer = timerPaint(remaining)
   const pickupLocation = externalTracking[0]?.pickup_location || job.pickup_location || job.venue_name
   const destinationLocation = externalTracking[0]?.destination_location || externalTracking[0]?.name || 'Collection partner'
   const pickupLocationLabel = pickupLocation.replace(/\s*\(simulated\)/gi, '')
   const destinationLocationLabel = destinationLocation.replace(/\s*\(simulated\)/gi, '')
 
+  const weatherReading = typeof weatherOutput?.temperature_c === 'number'
+    ? `${String(weatherOutput.conditions ?? 'Checked')}, ${weatherOutput.temperature_c}°C${typeof weatherOutput.wind_speed_kmh === 'number' ? ` · wind ${weatherOutput.wind_speed_kmh} km/h` : ''}`
+    : ''
   const weatherDetail = weatherOutput?.available === false
     ? String(weatherOutput.message ?? 'Live conditions unavailable.')
-    : typeof weatherOutput?.temperature_c === 'number'
-      ? `${String(weatherOutput.conditions ?? 'Checked')}, ${weatherOutput.temperature_c}°C`
-      : 'No coordinates provided'
-  const weatherCaption = !job.pickup_location_coordinates ? 'No coordinates provided' : weatherDetail
+    : weatherReading || 'No coordinates provided'
+  const weatherCaption = !job.pickup_location_coordinates
+    ? 'No coordinates provided'
+    : weatherOutput?.available === false
+      ? String(weatherOutput.message ?? 'Live conditions unavailable.')
+      : weatherReading || 'Checking live weather…'
 
   const hasEvent = (...types: string[]) => job.events.some((event) => types.includes(event.type))
   const recipientComplete = hasEvent('OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED')
@@ -969,7 +1288,7 @@ function WorkingView({ job }: { job: DemoJob }) {
   const agentStatusSteps = [
     { label: 'Recipients', icon: Users, done: recipientComplete, current: !recipientComplete, detail: recipientStarted ? 'Recipient options and offer activity are recorded.' : 'Waiting for recipient ranking.' },
     { label: 'Plan', icon: Route, done: recipientComplete && planStarted, current: recipientComplete && !planStarted, detail: planStarted ? 'Plan and policy decisions are recorded.' : 'Waiting for recipient decisions.' },
-    { label: 'Codes', icon: KeyRound, done: Boolean(recipientCredential?.code), current: handoverReady && !recipientCredential?.code, detail: recipientCredential?.code ? 'Pickup code is available for this handover.' : handoverReady ? 'Loading the pickup code.' : 'Available after a recipient accepts.' },
+    { label: 'Codes', icon: KeyRound, done: Boolean(compostCredential?.code || recipientCredential?.code), current: (compostRequested || handoverReady) && !(compostCredential?.code || recipientCredential?.code), detail: compostCredential?.code ? `Compost code ${compostCredential.code} is ready for this scenario.` : recipientCredential?.code ? 'Pickup code is available for this handover.' : compostRequested ? 'Loading the compost collection code.' : handoverReady ? 'Loading the pickup code.' : 'A code appears when this scenario books a handover or compost collection.' },
     { label: 'Alert human', icon: ShieldAlert, done: job.status === 'HUMAN_TAKEOVER', current: humanEscalated && job.status !== 'HUMAN_TAKEOVER', skipped: rescueFinished || compostRequested, detail: humanEscalated ? (job.status === 'HUMAN_TAKEOVER' ? 'Human takeover recorded.' : 'A human response is required.') : 'Only needed if the rescue is escalated.' },
     { label: 'Compost request', icon: Recycle, done: compostConfirmed, current: compostRequested && !compostConfirmed, skipped: rescueFinished && !compostRequested, detail: compostConfirmed ? 'Compost collection confirmed.' : compostRequested ? 'Compost collection is scheduled.' : 'Used only if donation or handover cannot proceed.' },
   ]
@@ -1000,20 +1319,21 @@ function WorkingView({ job }: { job: DemoJob }) {
       {/* Row 1: Hero Banner */}
       <section className="working-hero">
         <div
-          className={`countdown-ring${remaining <= 900 ? ' urgent' : ''}`}
-          style={{ background: `conic-gradient(#eaa83f 0 ${timerArc}%, #f6e8d0 ${timerArc}% 100%)` }}
+          className={`countdown-ring timer-${timer.level}${remaining <= 900 ? ' urgent' : ''}`}
+          data-timer={timer.level}
+          style={{ ['--timer-color' as string]: timer.color, background: `conic-gradient(${timer.color} 0 ${timer.arc}%, #efe8dc ${timer.arc}% 100%)` }}
         >
           <strong className="simple-countdown" aria-label={`${formatClock(remaining)} time left`}>{formatClock(remaining)}</strong>
         </div>
         <div className="working-hero-copy">
           <span className="hero-weight"><ShoppingBag size={14} aria-hidden="true" />{job.estimated_weight_kg} kg</span>
-          <h1 aria-label="Rescue in progress: Finding a home">
-            <span className="desktop-hero-title">Rescue in progress: Finding a home</span>
-            <span className="mobile-hero-title">Food Rescue</span>
+          <h1 aria-label={hero.title}>
+            <span className="desktop-hero-title">{hero.title}</span>
+            <span className="mobile-hero-title">{hero.mobile}</span>
           </h1>
           <p className="countdown-caption">
-            <span className="desktop-hero-title">Time left to place it safely</span>
-            <span className="mobile-hero-title">Visual timer</span>
+            <span className="desktop-hero-title">{hero.caption}</span>
+            <span className="mobile-hero-title">{hero.mobileCaption}</span>
           </p>
         </div>
       </section>
@@ -1026,11 +1346,13 @@ function WorkingView({ job }: { job: DemoJob }) {
         <div className="external-tracking-heading"><strong>Logistics &amp; Route</strong></div>
         <div className="route-preview" aria-label="Pickup and destination map links">
           <svg aria-hidden="true" viewBox="0 0 360 92" preserveAspectRatio="xMidYMid slice">
+            <rect width="360" height="92" fill="#e6eff2" />
+            <path className="map-water" d="M-10 45 C40 30 80 65 135 55 C195 45 245 15 370 25 L370 0 L-10 0 Z" />
             <path d="M-10 18 42 39 82 20 128 42 173 17 216 39 263 18 375 49M-8 76 46 58 86 83 134 58 174 78 220 54 266 79 370 58M100-8 118 26 109 52 132 102M244-8 226 27 241 51 228 100" />
-            <path className="route-path" d="M75 61 C130 16 213 77 284 31" />
+            <path className="route-path" d="M76 58 C132 20 206 72 280 28" />
           </svg>
-          <a aria-label={`Open pickup map for ${pickupLocationLabel}`} href={`https://maps.google.com/?q=${encodeURIComponent(pickupLocation)}`} rel="noreferrer" target="_blank" title={pickupLocationLabel}><MapPin size={15} /></a>
-          <a aria-label={`Open destination map for ${destinationLocationLabel}`} className="route-destination" href={`https://maps.google.com/?q=${encodeURIComponent(destinationLocation)}`} rel="noreferrer" target="_blank" title={destinationLocationLabel}><MapPin size={15} /></a>
+          <a aria-label={`Open pickup map for ${pickupLocationLabel}`} href={`https://maps.google.com/?q=${encodeURIComponent(pickupLocation)}`} rel="noreferrer" target="_blank" title={pickupLocationLabel}><MapPin size={14} /></a>
+          <a aria-label={`Open destination map for ${destinationLocationLabel}`} className="route-destination" href={`https://maps.google.com/?q=${encodeURIComponent(destinationLocation)}`} rel="noreferrer" target="_blank" title={destinationLocationLabel}><MapPin size={14} /></a>
         </div>
 
         <ol className="partner-status-list" aria-label="Partner status">
@@ -1083,6 +1405,22 @@ function WorkingView({ job }: { job: DemoJob }) {
             ))}
           </ol>
         </section>
+        <ol className="mobile-activity-grid" aria-hidden="true">
+          {[0, 1, 2].map((row) => (
+            <li className="mobile-activity-row" key={row}>
+              <span className={`mobile-activity-node${row === 0 ? ' is-clock' : ''}`}>
+                {row === 0 ? '◷' : '•'}
+              </span>
+              <span className="mobile-activity-dots">
+                {[0, 1, 2, 3].slice(0, row === 1 ? 2 : 4).map((col) => {
+                  const event = history[row * 3 + col]
+                  const tone = !event ? 'f' : activityLabel(event) === 'Expired' || activityLabel(event) === 'Cancelled' || activityLabel(event) === 'Declined' ? 'd' : activityLabel(event) === 'Accepted' || activityLabel(event) === 'Delivered' ? 'm' : 'f'
+                  return <i className={`dot-${tone}`} key={col} />
+                })}
+              </span>
+            </li>
+          ))}
+        </ol>
       </section>
 
       {/* Row 2 Right: Collection Ticket + Weather */}
@@ -1094,7 +1432,9 @@ function WorkingView({ job }: { job: DemoJob }) {
               <span className="ticket-eyebrow">
                 {compostRequested
                   ? <><span className="desktop-ticket-label">Compost scheduled</span><span className="mobile-ticket-label">Compost Code:</span></>
-                  : 'Rescue status'}
+                  : handoverReady
+                    ? <><span className="desktop-ticket-label">Pickup code</span><span className="mobile-ticket-label">Pickup code</span></>
+                    : 'Rescue status'}
               </span>
               {compostRequested && compostCredential?.code
                 ? <strong className="ticket-code">{compostCredential.code}</strong>
@@ -1114,55 +1454,57 @@ function WorkingView({ job }: { job: DemoJob }) {
                   {recipientCredential?.code ? (
                     <><span>{recipientCredential.code}</span><small>Share with driver.</small></>
                   ) : recipientCredential?.error ? (
-                    <><p role="alert">{recipientCredential.error}</p><button className="simple-secondary" onClick={() => setRecipientCredentialRetry((a) => a + 1)} type="button">Retry</button></>
+                    <><p role="alert">{recipientCredential.error}</p><button className="simple-secondary" onClick={() => setRecipientCredentialRetry((a) => a + 1)} type="button">Retry pickup code</button></>
                   ) : <p role="status">Loading code…</p>}
                 </div>
               )}
             </div>
-            <div className="ticket-stub" aria-hidden="true"><Recycle size={22} /></div>
+            <div className="ticket-stub" aria-hidden="true"><TicketBinIcon /></div>
           </div>
         </section>
 
         <section aria-label="Weather check" className={`weather-status${weatherEvent ? ' weather-status-checked' : ''}`} title={`${weatherDetail} Context only.`}>
           <div className="weather-card-heading">
             <strong>Weather</strong>
-            <span><CloudRain size={15} aria-hidden="true" /></span>
+            <span><CloudRain size={14} aria-hidden="true" /></span>
           </div>
-          <CloudRain className="weather-illustration" size={56} strokeWidth={1.6} aria-hidden="true" />
+          <WeatherCloudIcon size={64} />
           <span className="weather-caption">{weatherCaption}</span>
-          <small className="sr-only">{weatherDetail}</small>
+          {weatherDetail !== weatherCaption && <small className="sr-only">{weatherDetail}</small>}
         </section>
       </div>
 
       {/* Row 3: Bottom Action Row */}
       <div className="dashboard-action-row">
-        <ConsoleSurpriseUpdatePanel batchId={job.batch_id} />
-        <section className="agent-action-list" aria-label="Agent status">
-          <div className="agent-status-heading">
-            <button aria-label="Open full rescue details" className="agent-status-title" onClick={() => setDrawerOpen(true)} type="button">
-              <h2><Users size={15} aria-hidden="true" />Agent Status</h2>
-            </button>
-          </div>
-          <ol className="agent-status-steps">
-            {agentStatusSteps.map(({ label, icon: Icon, done, current, skipped, detail }) => {
-              const state = done ? 'done' : skipped ? 'skipped' : current ? 'current' : 'waiting'
-              return (
-                <li className={`agent-node-${state}`} key={label} title={detail}>
-                  <span className="agent-node-icon">{done ? <Check size={11} strokeWidth={2.75} /> : skipped ? '−' : <Icon size={15} />}</span>
-                  <span>{label}</span>
-                </li>
-              )
-            })}
-          </ol>
-          {escalation && !['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) && (
-            <div className="simple-alert">
-              <span>Person alerted</span>
-              <button className="simple-primary" disabled={pending} onClick={() => void command('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold' })} type="button">Take over</button>
+        <div className="mobile-action-pill">
+          <ConsoleSurpriseUpdatePanel batchId={job.batch_id} />
+          <section className="agent-action-list" aria-label="Agent status">
+            <div className="agent-status-heading">
+              <button aria-label="Open full rescue details" className="agent-status-title" onClick={() => setDrawerOpen(true)} type="button">
+                <h2><Users size={15} aria-hidden="true" />Agent Status</h2>
+              </button>
             </div>
-          )}
-        </section>
+            <ol className="agent-status-steps">
+              {agentStatusSteps.map(({ label, icon: Icon, done, current, skipped, detail }) => {
+                const state = done ? 'done' : skipped ? 'skipped' : current ? 'current' : 'waiting'
+                return (
+                  <li className={`agent-node-${state}`} key={label} title={detail}>
+                    <span className="agent-node-icon">{done ? <Check size={11} strokeWidth={2.75} /> : skipped ? '−' : <Icon size={14} />}</span>
+                    <span>{label}</span>
+                  </li>
+                )
+              })}
+            </ol>
+            {escalation && !['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) && (
+              <div className="simple-alert">
+                <span>Person alerted</span>
+                <button className="simple-primary" disabled={pending} onClick={() => void command('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold' })} type="button">Take over</button>
+              </div>
+            )}
+          </section>
+        </div>
         <details className="mobile-weather-badge" title={weatherDetail} aria-label={`Weather: ${weatherDetail}`}>
-          <summary><CloudRain size={18} aria-hidden="true" /></summary>
+          <summary><WeatherCloudIcon size={24} /></summary>
           <span>{weatherCaption}</span>
         </details>
       </div>

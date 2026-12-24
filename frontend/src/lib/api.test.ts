@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { buildPortalShareHref, getLinkedJobId, portalCapabilityStorageKey, sendJobCommand } from './api'
+
+function capability(batchId: string, scope: string) {
+  const body = btoa(JSON.stringify({ batch_id: batchId, scope, expires_at: 4_102_444_800 }))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return `${body}.signature`
+}
+
+describe('portal capability headers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('uses the saved compost capability for a previously opened compost tab', async () => {
+    window.history.replaceState({}, '', '/portal/compost')
+    localStorage.setItem(portalCapabilityStorageKey('DEMO-TEST'), JSON.stringify({
+      compost: 'saved-compost-capability',
+    }))
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await sendJobCommand('DEMO-TEST', 'COMPOST_ACCEPTED', 'composter')
+
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      Authorization: 'Bearer saved-compost-capability',
+    })
+  })
+
+  it('prefers the scoped capability in a shared link', async () => {
+    window.history.replaceState({}, '', '/portal/compost#cap=shared-capability')
+    localStorage.setItem(portalCapabilityStorageKey('DEMO-TEST'), JSON.stringify({
+      compost: 'saved-compost-capability',
+    }))
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await sendJobCommand('DEMO-TEST', 'COMPOST_ACCEPTED', 'composter')
+
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      Authorization: 'Bearer shared-capability',
+    })
+  })
+
+  it('uses the driver capability instead of the Food Bank capability on the collection tab', async () => {
+    const foodBankCapability = capability('DEMO-TEST', 'food_bank')
+    const driverCapability = capability('DEMO-TEST', 'driver')
+    window.history.replaceState(
+      {},
+      '',
+      `/portal/food-bank?tab=collection#cap=${encodeURIComponent(foodBankCapability)}`,
+    )
+    localStorage.setItem(portalCapabilityStorageKey('DEMO-TEST'), JSON.stringify({
+      food_bank: foodBankCapability,
+      driver: driverCapability,
+    }))
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await sendJobCommand('DEMO-TEST', 'PICKUP_CONFIRMED', 'driver', { pickup_code: '12345678' })
+
+    const authorization = new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')
+    expect(authorization).toContain(driverCapability)
+    expect(authorization).not.toContain(foodBankCapability)
+  })
+
+  it('explains how to recover from a missing portal capability', async () => {
+    window.history.replaceState({}, '', '/portal/compost')
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ detail: 'A valid portal link for this job is required.' }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(sendJobCommand('DEMO-TEST', 'COMPOST_ACCEPTED', 'composter'))
+      .rejects.toThrow('Open it using the matching Share link or QR in Demo controls')
+  })
+
+  it('builds a share link bound to the rescue and portal capability', () => {
+    expect(buildPortalShareHref('/portal/food-bank?tab=collection', 'DEMO-123', 'token/with+chars'))
+      .toBe('/portal/food-bank?tab=collection&job=DEMO-123#cap=token%2Fwith%2Bchars')
+  })
+
+  it('reads the rescue id from a shared portal link', () => {
+    expect(getLinkedJobId('?tab=collection&job=DEMO-123')).toBe('DEMO-123')
+    expect(getLinkedJobId('?job=%20%20')).toBeNull()
+    expect(getLinkedJobId('')).toBeNull()
+  })
+})

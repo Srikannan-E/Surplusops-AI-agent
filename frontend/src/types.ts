@@ -151,6 +151,7 @@ export type DemoJob = {
   photo_name: string
   estimated_weight_kg: number
   untouched_confirmed: boolean
+  handling_history_confirmed?: boolean
   allergens: string[]
   halal_status: string
   pickup_location: string

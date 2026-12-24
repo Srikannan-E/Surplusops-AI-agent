@@ -24,7 +24,7 @@ All food-safety decisions remain with people. In particular, the app does not ce
 
 ### Agent replies, updates, and memory
 
-Partner reply endpoints are `POST /api/jobs/{id}/partner-replies` with `{ "partner": "food_bank|charity|compost", "text": "..." }`; operational updates use `POST /api/jobs/{id}/surprise-updates` with `{ "text": "..." }`. Both accept up to 1,200 characters. Their decisions and options are visible in the console's agent activity and Details timeline. Replies with low confidence lead to a clarification rather than an assumed acceptance. Acceptance still requires the venue confirmations, a supported quantity and items, no explicit transport-unavailable status, and enough remaining time for pickup ETA plus the safety buffer. Surprise-update actions cannot change safety-window values.
+Partner reply endpoints are `POST /api/jobs/{id}/partner-replies` with `{ "partner": "food_bank|charity|compost", "text": "..." }`; operational updates use `POST /api/jobs/{id}/surprise-updates` with `{ "text": "..." }`. Both accept up to 1,200 characters. These endpoints and `/api/demo/events/{id}` require the role-scoped bearer token carried in that portal's link. After chef confirmation, the console displays shareable portal links and QR codes for the Food Bank, driver, charity, and compost roles. Links are signed for one job and one role, expire after 180 days, and require no account or sign-in; share them only with the intended participants. A direct, unscoped portal URL can view the simulated job but cannot submit free-text replies or surprise updates. Decisions and options are visible in the console's agent activity and Details timeline. Replies with low confidence lead to a clarification rather than an assumed acceptance. Acceptance still requires the venue confirmations, a supported quantity and items, no explicit transport-unavailable status, and enough remaining time for pickup ETA plus the safety buffer. A counter gives a concrete quantity and pickup deadline only when deterministic checks say it can fit; updates cannot change safety-window values. Free-text messages are processed for the current decision but are not persisted in event history.
 
 The SQLite `recipient_stats` and `venue_stats` tables hold compact operational history. Model calls remain subject to `AI_CALLS_PER_JOB_MAX`; invalid, unavailable, or out-of-set model choices use a deterministic allowed action and are recorded as fallbacks. If no model provider is configured, the demo continues with policy checks and generic response text.
 
@@ -41,7 +41,7 @@ The SQLite `recipient_stats` and `venue_stats` tables hold compact operational h
 | `/portal/recipient` | Redirects to the Food Bank portal |
 | `/portal/composter` | Redirects to `/portal/compost` |
 
-The console and portals share the server-owned active job using Server-Sent Events with polling fallback. Portal sign-in codes are not required. Portal actions and partner requests are simulations.
+The console and portals share the server-owned active job using Server-Sent Events with polling fallback. Portal links are bearer capabilities rather than accounts or sign-in codes. Portal actions and partner requests are simulations.
 
 ## Rescue stories
 

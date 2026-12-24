@@ -72,6 +72,14 @@ def initialize_storage() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS food_events (
                 event_id TEXT PRIMARY KEY,
                 event_json TEXT NOT NULL,
@@ -662,6 +670,30 @@ def get_job(batch_id: str) -> dict[str, Any] | None:
             (batch_id,),
         ).fetchone()
     return json.loads(row["snapshot_json"]) if row else None
+
+
+def get_job_update_info(batch_id: str) -> tuple[str, bool] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT updated_at, active FROM demo_jobs WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+    return (str(row["updated_at"]), bool(row["active"])) if row else None
+
+
+def get_or_create_setting(setting_key: str, create_value: str) -> str:
+    with _lock, _connect() as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO app_settings(setting_key, setting_value) VALUES (?, ?)",
+            (setting_key, create_value),
+        )
+        row = connection.execute(
+            "SELECT setting_value FROM app_settings WHERE setting_key = ?",
+            (setting_key,),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError(f"Unable to load application setting {setting_key!r}.")
+    return str(row["setting_value"])
 
 
 def get_active_job() -> dict[str, Any] | None:

@@ -5442,7 +5442,7 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   z-index: 1;
   grid-area: 1 / 1;
   margin: 0;
-  color: #b56811;
+  color: var(--timer-color, #2e9660);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 18px;
   font-weight: 800;
@@ -5575,6 +5575,20 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 
 .process-done .process-state-label { background: #e3f3e9; color: #216346; }
 .process-current .process-state-label { background: #fff0d9; color: #8a5310; }
+.process-declined .process-state-label { background: #eef1ef; color: #5d6b64; }
+.process-skipped .process-state-label { background: #f4f6f5; color: #8b9790; }
+
+.working-view .process-declined .process-marker {
+  border-color: #9aa59e;
+  background: #9aa59e;
+  color: #ffffff;
+}
+
+.working-view .process-skipped .process-marker {
+  border-color: #d5ddd8;
+  background: #ffffff;
+  color: #8b9790;
+}
 
 /* ==========================================================================
    3. CENTER CARD: LOGISTICS & ROUTE (FIXES OVERLAPPING & INDENTATION)
@@ -5753,6 +5767,13 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   font-size: 9px;
   font-weight: 800;
 }
+
+.marker-expired,
+.marker-cancelled,
+.marker-declined { background: #f3eee4; color: #8a5310; }
+.marker-accepted,
+.marker-delivered,
+.marker-pickup { background: #e3f3e9; color: #216346; }
 
 /* 4. Right Column: Collection Ticket & Weather */
 .ticket-weather-stack {
@@ -6059,7 +6080,15 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .process-state-label { padding: 2px 5px; font-size: 8px; }
 
   /* Row 3 Right: Mini Map + Active Partner + 3x3 Dots */
-  .working-view .external-tracking-panel { padding: 10px; }
+  .working-view .external-tracking-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: start;
+    padding: 10px;
+  }
+  .working-view .external-tracking-panel .route-preview { grid-column: 1 / -1; }
+  .working-view .external-tracking-panel .partner-status-list { grid-column: 1; }
+  .working-view .external-tracking-panel .activity-log-wrapper { display: none; }
   .external-tracking-heading { display: none; }
   .route-preview { height: 76px; margin-bottom: 6px; }
   .route-preview > a { width: 20px; height: 20px; }
@@ -6067,9 +6096,17 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .partner-name { font-size: 9.5px; font-weight: 700; }
   .partner-state { font-size: 8.5px; }
   .rescue-plan-history { display: none; }
-  .mobile-activity-grid { display: grid; gap: 4px; }
-  .mobile-activity-row { display: flex; align-items: center; gap: 6px; color: #8b9790; }
-  .dot-space { width: 10px; }
+  .mobile-activity-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 8px);
+    gap: 4px;
+    align-content: center;
+    justify-content: end;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .mobile-activity-row { display: flex; align-items: center; justify-content: center; }
   .mobile-activity-row i { width: 5px; height: 5px; border-radius: 50%; }
   .dot-d { background: #6b7871; }
   .dot-m { background: #aab4ae; }
@@ -6234,6 +6271,19 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 .simple-story { padding: 10px 12px; border: 1px solid #dce5de; border-radius: 8px; background: #ffffff; text-align: left; }
 .simple-story[aria-pressed="true"] { border-color: #176844; background: #f4faf5; }
 .state-screen { display: flex; min-height: 100vh; align-items: center; justify-content: center; gap: 12px; }
+.simple-control-section { margin-bottom: 22px; }
+.simple-control-section h3 { margin: 0 0 10px; font-size: 15px; }
+.simple-other-screens { padding: 14px; border: 1px solid #e1e9e3; border-radius: 12px; background: #f7faf7; }
+.simple-portal-link { display: grid; min-height: 76px; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #e8eee9; font-size: 14px; }
+.simple-portal-link:last-of-type { border-bottom: 0; }
+.simple-portal-link svg { display: block; width: 72px; height: 72px; }
+.simple-portal-link a { padding: 9px 12px; border-radius: 8px; background: #176844; color: white; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.simple-portal-link > span:last-child:not(:first-child) { color: #64736a; font-size: 12px; text-align: right; }
+.portal-qr-pending { width: 72px; color: #64736a; font-size: 10px; text-align: center; }
+.portal-links-pending { margin: 4px 0; color: #64736a; font-size: 12px; line-height: 1.4; }
+.simple-portal-links > small { display: block; margin-top: 8px; color: #64736a; font-size: 11px; line-height: 1.4; }
+.simple-qr-toggle { display: flex; min-height: 40px; align-items: center; gap: 8px; margin-top: 6px; color: #35483c; font-size: 13px; }
+.simple-qr-toggle input { accent-color: #176844; }
 
 /* Keep the rescue dashboard centered without changing other console pages. */
 .simple-main.working-view {
@@ -6476,5 +6526,1600 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     grid-template-columns: 12px 34px minmax(0, 1fr);
     gap: 4px;
     font-size: 8px;
+  }
+}
+
+.agent-decision-trace {
+  display: grid;
+  gap: 9px;
+  margin-bottom: 20px;
+}
+
+.agent-decision-entry {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid #e5ebe6;
+  border-radius: 9px;
+  background: #fbfcfb;
+  font-size: 12px;
+}
+
+.agent-decision-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.agent-decision-heading time,
+.agent-decision-meta {
+  color: #64736a;
+  font-size: 10px;
+}
+
+.agent-decision-entry p { margin: 0; }
+
+.agent-decision-options {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-decision-options li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f0f3f1;
+  color: #536159;
+  font-size: 10px;
+}
+
+.agent-decision-options li.agent-option-chosen {
+  background: #e4f2e9;
+  color: #205b3b;
+}
+
+.agent-decision-options small {
+  flex-basis: 100%;
+  color: #7b5d31;
+}
+
+.agent-decision-history { color: #526359; }
+
+/* Final rescue dashboard layout. Later rules above were squeezing the route list. */
+.simple-main.working-view {
+  width: min(1180px, calc(100% - 32px));
+  max-width: calc(100% - 32px);
+}
+
+.working-view .external-tracking-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.working-view .partner-status-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+}
+
+.working-view .partner-status {
+  display: block;
+  height: auto;
+  min-height: 0;
+  flex: 0 0 auto;
+  padding: 6px 0;
+  overflow: visible;
+}
+
+.working-view .partner-request,
+.working-view .partner-request-heading,
+.working-view .partner-detail {
+  position: static;
+  min-width: 0;
+}
+
+.working-view .partner-request {
+  display: block;
+  width: 100%;
+}
+
+.working-view .partner-request-heading {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.working-view .partner-name,
+.working-view .partner-state {
+  min-width: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.working-view .partner-detail {
+  display: grid;
+  gap: 2px;
+  margin: 3px 0 0 24px;
+  padding: 0;
+  line-height: 1.35;
+}
+
+.working-view .partner-detail a,
+.working-view .partner-detail span {
+  display: block;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .simple-console-working {
+    height: 100dvh;
+    overflow: hidden;
+    background: #f5f2eb;
+  }
+
+  .simple-main.working-view {
+    display: grid;
+    width: calc(100% - 16px);
+    max-width: none;
+    height: 100%;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    grid-template-rows: 76px 74px minmax(0, 1fr) 50px;
+    grid-template-areas:
+      "hero hero"
+      "ticket ticket"
+      "ladder tracking"
+      "actions actions";
+    gap: 8px;
+    padding: 8px 0 8px;
+    overflow: hidden;
+  }
+
+  .working-view > .working-hero,
+  .working-view > .process-ladder-panel,
+  .working-view > .external-tracking-panel,
+  .working-view .collection-ticket-card,
+  .dashboard-action-row {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .working-view .external-tracking-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 22px;
+    grid-template-rows: 68px minmax(0, 1fr);
+    align-content: stretch;
+    padding: 8px;
+  }
+
+  .working-view .external-tracking-panel .external-tracking-heading,
+  .working-view .external-tracking-panel .activity-log-wrapper,
+  .working-view .partner-detail {
+    display: none;
+  }
+
+  .working-view .external-tracking-panel .route-preview {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    height: 68px;
+    margin: 0 0 6px;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .working-view .mobile-activity-grid {
+    display: grid;
+    grid-column: 2;
+    grid-row: 2;
+    align-self: center;
+    justify-self: end;
+    grid-template-columns: repeat(3, 5px);
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .dashboard-action-row {
+    display: grid;
+    grid-area: actions;
+    grid-template-columns: auto minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 8px;
+    height: 50px;
+    padding: 6px 8px;
+    border: 1px solid #ebe7de;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .agent-action-list {
+    display: contents;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .agent-status-heading,
+  .working-view .weather-status {
+    display: none;
+  }
+
+  .agent-status-steps {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 4px 7px;
+    border: 1px solid #e0e7e2;
+    border-radius: 999px;
+    background: #f7f9f7;
+  }
+
+  .agent-status-steps li {
+    display: block;
+    width: 14px;
+    height: 14px;
+  }
+
+  .agent-status-steps li > span:last-child {
+    display: none;
+  }
+
+  .working-view .console-surprise-details {
+    height: 36px;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  .console-surprise-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    border: 1px solid #dfe7e1;
+    border-radius: 10px;
+    background: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .console-surprise-details h2,
+  .console-surprise-details:not([open]) .console-surprise-form {
+    display: none;
+  }
+
+  .mobile-weather-badge {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    border: 1px solid #e0e7e1;
+    border-radius: 9px;
+    background: #f2f7f7;
+    color: #62818b;
+  }
+}
+
+/* ==========================================================================
+   FINAL DASHBOARD ALIGNMENT (DESKTOP & MOBILE MATCHING GEMINI MOCK)
+   ========================================================================== */
+.step-num-prefix {
+  display: inline;
+}
+
+.mobile-action-pill {
+  display: contents;
+}
+
+.working-view .process-ladder-step {
+  border-bottom: 0;
+  min-height: 0;
+}
+
+.working-view .collection-ticket.simple-current-status {
+  padding: 0;
+  min-height: 0;
+  text-align: left;
+}
+
+.working-view .ticket-stub {
+  position: relative;
+  width: 62px;
+  flex: 0 0 62px;
+  display: grid;
+  place-items: center;
+  border-left: 1.5px dashed #cfd8d0;
+  background: #f3f5f6;
+  color: #77868d;
+}
+
+.working-view .ticket-stub::before,
+.working-view .ticket-stub::after {
+  content: '';
+  position: absolute;
+  left: -7px;
+  right: auto;
+  width: 13px;
+  height: 13px;
+  border: 1px solid #dfe5e0;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.working-view .ticket-stub::before { top: -7px; }
+.working-view .ticket-stub::after { bottom: -7px; }
+
+.working-view .route-preview svg .map-water {
+  fill: #d4e4ec;
+  stroke: none;
+}
+
+.working-view .route-preview svg path:not(.map-water):not(.route-path) {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 4.5;
+  opacity: 0.78;
+}
+
+.working-view .route-preview svg .route-path {
+  fill: none;
+  stroke: #6f7f86;
+  stroke-dasharray: none;
+  stroke-width: 2.5;
+}
+
+.working-view .route-preview > a {
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+@media (min-width: 768px) {
+  .simple-console-working {
+    height: 100dvh;
+    min-height: 100dvh;
+    grid-template-rows: 58px minmax(0, 1fr);
+    overflow: hidden;
+    background: #f5f2eb;
+  }
+
+  .simple-console-working .simple-header {
+    display: grid;
+    grid-template-columns: minmax(140px, 1fr) auto minmax(120px, 1fr);
+    min-height: 58px;
+    padding: 0 clamp(18px, 3vw, 44px);
+    border-bottom: 1px solid #eae6dc;
+    background: #fdfcf9;
+  }
+
+  .simple-main.working-view {
+    width: min(1160px, calc(100% - 48px));
+    max-width: calc(100% - 48px);
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr) minmax(0, 1fr);
+    grid-template-rows: 106px minmax(0, 1fr) 98px;
+    grid-template-areas:
+      "hero hero hero"
+      "ladder tracking stack"
+      "actions actions actions";
+    align-content: stretch;
+    align-items: stretch;
+    gap: 14px;
+    margin: 0 auto;
+    padding: 14px 0 18px;
+    overflow: hidden;
+  }
+
+  .working-view > .working-hero {
+    padding: 14px 26px;
+    gap: 22px;
+  }
+
+  .working-view .countdown-ring {
+    width: 74px;
+    height: 74px;
+    flex: 0 0 74px;
+  }
+
+  .working-view .countdown-ring::before {
+    width: 58px;
+    height: 58px;
+  }
+
+  .working-view .countdown-ring .simple-countdown {
+    font-size: 17px;
+  }
+
+  .working-view > .process-ladder-panel {
+    align-self: stretch;
+    padding: 16px 18px;
+  }
+
+  .working-view .process-ladder-step {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  .working-view .process-ladder::before {
+    left: 8.5px;
+    top: 13px;
+    bottom: 13px;
+  }
+
+  .working-view .process-marker {
+    width: 18px;
+    height: 18px;
+    font-size: 9.5px;
+  }
+
+  .working-view .process-step-name {
+    font-size: 12.5px;
+    font-weight: 550;
+  }
+
+  .working-view .process-state-label {
+    padding: 4px 10px;
+    font-size: 10px;
+  }
+
+  .working-view > .external-tracking-panel {
+    align-self: stretch;
+    padding: 16px 18px;
+  }
+
+  .working-view .route-preview {
+    height: 92px;
+    margin-bottom: 10px;
+  }
+
+  .working-view .partner-status-list {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .working-view .partner-status {
+    padding: 4px 0;
+    border-bottom: 0;
+  }
+
+  .working-view .activity-log-wrapper {
+    flex: 0 0 auto;
+    max-height: 126px;
+    margin-top: 6px;
+    padding-top: 8px;
+    border-top: 1px solid #edf1ee;
+  }
+
+  .working-view .ticket-weather-stack {
+    grid-template-rows: minmax(0, 0.88fr) minmax(0, 1.12fr);
+    gap: 14px;
+  }
+
+  .working-view .collection-ticket-card {
+    padding: 16px 18px;
+  }
+
+  .working-view .ticket-content {
+    padding: 10px 14px;
+    overflow-y: auto;
+  }
+
+  .working-view .weather-status {
+    padding: 16px 18px;
+    background: linear-gradient(180deg, #eff4f6 0%, #f8fbfc 100%);
+  }
+
+  .working-view .dashboard-action-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 14px;
+    align-items: stretch;
+  }
+
+  .working-view .console-surprise-details,
+  .working-view .agent-action-list {
+    height: 100%;
+    padding: 14px 18px;
+    justify-content: center;
+  }
+
+  .working-view .console-surprise-form input,
+  .working-view .console-surprise-form button {
+    height: 38px;
+    font-size: 12px;
+  }
+
+  .working-view .agent-status-steps {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .working-view .agent-status-steps li {
+    display: grid;
+    justify-items: start;
+    gap: 5px;
+    font-size: 10.5px;
+    text-align: left;
+  }
+
+  .working-view .agent-action-list .simple-alert {
+    min-height: 0;
+    margin-top: 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 680px) {
+  .simple-console-working,
+  .simple-main.working-view {
+    height: auto;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 767px) {
+  .step-num-prefix {
+    display: none;
+  }
+
+  .simple-console-working {
+    height: 100dvh;
+    grid-template-rows: 72px minmax(0, 1fr);
+    overflow: hidden;
+    background: #f5f2eb;
+  }
+
+  .simple-console-working .simple-header {
+    grid-template-columns: 1fr;
+    grid-template-rows: 24px 32px;
+    min-height: 72px;
+    padding: 8px 14px 6px;
+    border-bottom: 1px solid #eae6dc;
+    background: #ffffff;
+  }
+
+  .simple-console-working .simple-brand {
+    grid-column: 1;
+    justify-self: center;
+    font-size: 15px;
+  }
+
+  .dual-progress {
+    grid-row: 2;
+    width: auto;
+    justify-self: center;
+  }
+
+  .dual-progress .simple-journey {
+    width: auto;
+    justify-content: center;
+  }
+
+  .dual-progress .simple-journey li {
+    font-size: 11px;
+  }
+
+  .dual-progress .simple-journey li:not(:last-child)::after {
+    margin: 0 8px;
+  }
+
+  .simple-main.working-view {
+    display: grid;
+    width: calc(100% - 20px);
+    max-width: none;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+    grid-template-rows: auto auto minmax(0, 1fr) 50px;
+    grid-template-areas:
+      "hero hero"
+      "ticket ticket"
+      "ladder tracking"
+      "actions actions";
+    align-content: stretch;
+    align-items: stretch;
+    gap: 10px 8px;
+    padding: 10px 0 max(10px, env(safe-area-inset-bottom));
+    overflow: hidden;
+  }
+
+  .working-view > .working-hero {
+    padding: 12px 14px;
+    gap: 14px;
+  }
+
+  .working-view .countdown-ring {
+    width: 64px;
+    height: 64px;
+    flex: 0 0 64px;
+  }
+
+  .working-view .countdown-ring::before {
+    width: 50px;
+    height: 50px;
+  }
+
+  .working-view .countdown-ring .simple-countdown {
+    font-size: 15.5px;
+  }
+
+  .working-view .collection-ticket-card {
+    grid-area: ticket;
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .working-view .collection-ticket {
+    width: 100%;
+    height: auto;
+    min-height: 82px;
+    border: 1px solid #dfe5e0;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .ticket-content {
+    padding: 10px 14px;
+  }
+
+  .working-view .ticket-stub {
+    width: 58px;
+    flex: 0 0 58px;
+  }
+
+  .working-view .ticket-stub::before,
+  .working-view .ticket-stub::after {
+    background: #f5f2eb;
+  }
+
+  .working-view > .process-ladder-panel {
+    grid-area: ladder;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 10px;
+    overflow: hidden;
+  }
+
+  .working-view .process-ladder {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .working-view .process-ladder::before {
+    left: 7px;
+    top: 10px;
+    bottom: 10px;
+  }
+
+  .working-view .process-ladder-step {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr) auto;
+    gap: 5px;
+    min-height: 0;
+    border-bottom: 0;
+  }
+
+  .working-view .process-state-label {
+    grid-column: auto;
+    margin-top: 0;
+    padding: 3px 7px;
+    font-size: 8.5px;
+    white-space: nowrap;
+  }
+
+  .working-view > .external-tracking-panel {
+    grid-area: tracking;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    height: 100%;
+    min-height: 0;
+    padding: 10px;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .working-view .external-tracking-panel .route-preview {
+    height: 84px;
+    margin: 0;
+    flex: 0 0 auto;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0;
+  }
+
+  .working-view .partner-status {
+    padding: 3px 0;
+    border-bottom: 0;
+  }
+
+  .working-view .partner-request-heading {
+    grid-template-columns: 14px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 2px 6px;
+    align-items: center;
+  }
+
+  .working-view .partner-name {
+    grid-column: 2;
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .working-view .partner-state {
+    grid-column: 2;
+    margin-left: 0;
+    font-size: 9.5px;
+  }
+
+  .working-view .mobile-activity-grid {
+    position: relative;
+    display: grid;
+    gap: 6px;
+    margin: auto 0 0;
+    padding: 8px 0 0;
+    border-top: 1px solid #edf1ee;
+    list-style: none;
+    flex: 0 0 auto;
+  }
+
+  .working-view .mobile-activity-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    justify-content: flex-start;
+  }
+
+  .working-view .mobile-activity-node {
+    width: 12px;
+    color: #84928a;
+    font-size: 10px;
+    line-height: 1;
+    text-align: center;
+  }
+
+  .working-view .mobile-activity-dots {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .working-view .mobile-activity-dots i {
+    display: block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+  }
+
+  .dashboard-action-row {
+    display: grid;
+    grid-area: actions;
+    grid-template-columns: minmax(0, 1fr) 50px;
+    align-items: stretch;
+    gap: 8px;
+    height: 50px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+
+  .mobile-action-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid #ebe7de;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .agent-action-list {
+    display: contents;
+  }
+
+  .working-view .agent-status-steps {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    padding: 6px 8px;
+    border: 1px solid #e0e7e2;
+    border-radius: 10px;
+    background: #f7f9f7;
+    flex-shrink: 0;
+  }
+
+  .working-view .agent-status-steps li {
+    display: block;
+    width: 15px;
+    height: 15px;
+  }
+
+  .working-view .agent-node-icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  .working-view .console-surprise-details {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .working-view .console-surprise-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 36px;
+    border: 1px solid #dfe7e1;
+    border-radius: 10px;
+    background: #ffffff;
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 650;
+  }
+
+  .working-view .console-surprise-details[open] {
+    position: fixed;
+    right: 10px;
+    bottom: 66px;
+    left: 10px;
+    z-index: 30;
+    height: auto;
+    padding: 12px;
+    border: 1px solid #dfe7e1;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+  }
+
+  .working-view .console-surprise-details[open] > summary {
+    justify-content: flex-end;
+    height: 24px;
+    margin-bottom: 6px;
+    border: 0;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .working-view .agent-action-list .simple-alert {
+    position: fixed;
+    right: 10px;
+    bottom: 66px;
+    left: 10px;
+    z-index: 20;
+    width: auto;
+  }
+
+  .mobile-weather-badge {
+    position: relative;
+    display: grid;
+    width: 50px;
+    height: 50px;
+    place-items: center;
+    border: 1px solid #ebe7de;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .mobile-weather-badge:not([open]) > span {
+    display: none;
+  }
+
+  .mobile-weather-badge[open] > span {
+    position: fixed;
+    right: 10px;
+    bottom: 66px;
+    z-index: 30;
+    padding: 8px 12px;
+    border: 1px solid #dfe7e1;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+}/* ==========================================================================
+   FINAL DASHBOARD ALIGNMENT (DESKTOP & MOBILE MATCHING GEMINI MOCK)
+   ========================================================================== */
+.step-num-prefix {
+  display: inline;
+}
+
+.mobile-action-pill {
+  display: contents;
+}
+
+.working-view .process-ladder-step {
+  border-bottom: 0;
+  min-height: 0;
+}
+
+.working-view .collection-ticket.simple-current-status {
+  padding: 0;
+  min-height: 0;
+  text-align: left;
+}
+
+.working-view .ticket-stub {
+  position: relative;
+  width: 62px;
+  flex: 0 0 62px;
+  display: grid;
+  place-items: center;
+  border-left: 1.5px dashed #cfd8d0;
+  background: #f3f5f6;
+  color: #77868d;
+}
+
+.working-view .ticket-stub::before,
+.working-view .ticket-stub::after {
+  content: '';
+  position: absolute;
+  left: -7px;
+  right: auto;
+  width: 13px;
+  height: 13px;
+  border: 1px solid #dfe5e0;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.working-view .ticket-stub::before { top: -7px; }
+.working-view .ticket-stub::after { bottom: -7px; }
+
+.working-view .route-preview svg .map-water {
+  fill: #d4e4ec;
+  stroke: none;
+}
+
+.working-view .route-preview svg path:not(.map-water):not(.route-path) {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 4.5;
+  opacity: 0.78;
+}
+
+.working-view .route-preview svg .route-path {
+  fill: none;
+  stroke: #6f7f86;
+  stroke-dasharray: none;
+  stroke-width: 2.5;
+}
+
+.working-view .route-preview > a {
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+@media (min-width: 768px) {
+  .simple-console-working {
+    height: 100dvh;
+    min-height: 100dvh;
+    grid-template-rows: 58px minmax(0, 1fr);
+    overflow: hidden;
+    background: #f5f2eb;
+  }
+
+  .simple-console-working .simple-header {
+    display: grid;
+    grid-template-columns: minmax(140px, 1fr) auto minmax(120px, 1fr);
+    min-height: 58px;
+    padding: 0 clamp(18px, 3vw, 44px);
+    border-bottom: 1px solid #eae6dc;
+    background: #fdfcf9;
+  }
+
+  .simple-main.working-view {
+    width: min(1160px, calc(100% - 48px));
+    max-width: calc(100% - 48px);
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr) minmax(0, 1fr);
+    grid-template-rows: 106px minmax(0, 1fr) 98px;
+    grid-template-areas:
+      "hero hero hero"
+      "ladder tracking stack"
+      "actions actions actions";
+    align-content: stretch;
+    align-items: stretch;
+    gap: 14px;
+    margin: 0 auto;
+    padding: 14px 0 18px;
+    overflow: hidden;
+  }
+
+  .working-view > .working-hero {
+    padding: 14px 26px;
+    gap: 22px;
+  }
+
+  .working-view .countdown-ring {
+    width: 74px;
+    height: 74px;
+    flex: 0 0 74px;
+  }
+
+  .working-view .countdown-ring::before {
+    width: 58px;
+    height: 58px;
+  }
+
+  .working-view .countdown-ring .simple-countdown {
+    font-size: 17px;
+  }
+
+  .working-view > .process-ladder-panel {
+    align-self: stretch;
+    padding: 16px 18px;
+  }
+
+  .working-view .process-ladder-step {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  .working-view .process-ladder::before {
+    left: 8.5px;
+    top: 13px;
+    bottom: 13px;
+  }
+
+  .working-view .process-marker {
+    width: 18px;
+    height: 18px;
+    font-size: 9.5px;
+  }
+
+  .working-view .process-step-name {
+    font-size: 12.5px;
+    font-weight: 550;
+  }
+
+  .working-view .process-state-label {
+    padding: 4px 10px;
+    font-size: 10px;
+  }
+
+  .working-view > .external-tracking-panel {
+    align-self: stretch;
+    padding: 16px 18px;
+  }
+
+  .working-view .route-preview {
+    height: 92px;
+    margin-bottom: 10px;
+  }
+
+  .working-view .partner-status-list {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .working-view .partner-status {
+    padding: 4px 0;
+    border-bottom: 0;
+  }
+
+  .working-view .activity-log-wrapper {
+    flex: 0 0 auto;
+    max-height: 126px;
+    margin-top: 6px;
+    padding-top: 8px;
+    border-top: 1px solid #edf1ee;
+  }
+
+  .working-view .ticket-weather-stack {
+    grid-template-rows: minmax(0, 0.88fr) minmax(0, 1.12fr);
+    gap: 14px;
+  }
+
+  .working-view .collection-ticket-card {
+    padding: 16px 18px;
+  }
+
+  .working-view .ticket-content {
+    padding: 10px 14px;
+    overflow-y: auto;
+  }
+
+  .working-view .weather-status {
+    padding: 16px 18px;
+    background: linear-gradient(180deg, #eff4f6 0%, #f8fbfc 100%);
+  }
+
+  .working-view .dashboard-action-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 14px;
+    align-items: stretch;
+  }
+
+  .working-view .console-surprise-details,
+  .working-view .agent-action-list {
+    height: 100%;
+    padding: 14px 18px;
+    justify-content: center;
+  }
+
+  .working-view .console-surprise-form input,
+  .working-view .console-surprise-form button {
+    height: 38px;
+    font-size: 12px;
+  }
+
+  .working-view .agent-status-steps {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .working-view .agent-status-steps li {
+    display: grid;
+    justify-items: start;
+    gap: 5px;
+    font-size: 10.5px;
+    text-align: left;
+  }
+
+  .working-view .agent-action-list .simple-alert {
+    min-height: 0;
+    margin-top: 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 680px) {
+  .simple-console-working,
+  .simple-main.working-view {
+    height: auto;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 767px) {
+  .step-num-prefix {
+    display: none;
+  }
+
+  .simple-console-working {
+    height: 100dvh;
+    grid-template-rows: 72px minmax(0, 1fr);
+    overflow: hidden;
+    background: #f5f2eb;
+  }
+
+  .simple-console-working .simple-header {
+    grid-template-columns: 1fr;
+    grid-template-rows: 24px 32px;
+    min-height: 72px;
+    padding: 8px 14px 6px;
+    border-bottom: 1px solid #eae6dc;
+    background: #ffffff;
+  }
+
+  .simple-console-working .simple-brand {
+    grid-column: 1;
+    justify-self: center;
+    font-size: 15px;
+  }
+
+  .dual-progress {
+    grid-row: 2;
+    width: auto;
+    justify-self: center;
+  }
+
+  .dual-progress .simple-journey {
+    width: auto;
+    justify-content: center;
+  }
+
+  .dual-progress .simple-journey li {
+    font-size: 11px;
+  }
+
+  .dual-progress .simple-journey li:not(:last-child)::after {
+    margin: 0 8px;
+  }
+
+  .simple-main.working-view {
+    display: grid;
+    width: calc(100% - 20px);
+    max-width: none;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+    grid-template-rows: auto auto minmax(0, 1fr) 50px;
+    grid-template-areas:
+      "hero hero"
+      "ticket ticket"
+      "ladder tracking"
+      "actions actions";
+    align-content: stretch;
+    align-items: stretch;
+    gap: 10px 8px;
+    padding: 10px 0 max(10px, env(safe-area-inset-bottom));
+    overflow: hidden;
+  }
+
+  .working-view > .working-hero {
+    padding: 12px 14px;
+    gap: 14px;
+  }
+
+  .working-view .countdown-ring {
+    width: 64px;
+    height: 64px;
+    flex: 0 0 64px;
+  }
+
+  .working-view .countdown-ring::before {
+    width: 50px;
+    height: 50px;
+  }
+
+  .working-view .countdown-ring .simple-countdown {
+    font-size: 15.5px;
+  }
+
+  .working-view .collection-ticket-card {
+    grid-area: ticket;
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .working-view .collection-ticket {
+    width: 100%;
+    height: auto;
+    min-height: 82px;
+    border: 1px solid #dfe5e0;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .ticket-content {
+    padding: 10px 14px;
+  }
+
+  .working-view .ticket-stub {
+    width: 58px;
+    flex: 0 0 58px;
+  }
+
+  .working-view .ticket-stub::before,
+  .working-view .ticket-stub::after {
+    background: #f5f2eb;
+  }
+
+  .working-view > .process-ladder-panel {
+    grid-area: ladder;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 10px;
+    overflow: hidden;
+  }
+
+  .working-view .process-ladder {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .working-view .process-ladder::before {
+    left: 7px;
+    top: 10px;
+    bottom: 10px;
+  }
+
+  .working-view .process-ladder-step {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr) auto;
+    gap: 5px;
+    min-height: 0;
+    border-bottom: 0;
+  }
+
+  .working-view .process-state-label {
+    grid-column: auto;
+    margin-top: 0;
+    padding: 3px 7px;
+    font-size: 8.5px;
+    white-space: nowrap;
+  }
+
+  .working-view > .external-tracking-panel {
+    grid-area: tracking;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    height: 100%;
+    min-height: 0;
+    padding: 10px;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .working-view .external-tracking-panel .route-preview {
+    height: 84px;
+    margin: 0;
+    flex: 0 0 auto;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0;
+  }
+
+  .working-view .partner-status {
+    padding: 3px 0;
+    border-bottom: 0;
+  }
+
+  .working-view .partner-request-heading {
+    grid-template-columns: 14px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 2px 6px;
+    align-items: center;
+  }
+
+  .working-view .partner-name {
+    grid-column: 2;
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .working-view .partner-state {
+    grid-column: 2;
+    margin-left: 0;
+    font-size: 9.5px;
+  }
+
+  .working-view .mobile-activity-grid {
+    position: relative;
+    display: grid;
+    gap: 6px;
+    margin: auto 0 0;
+    padding: 8px 0 0;
+    border-top: 1px solid #edf1ee;
+    list-style: none;
+    flex: 0 0 auto;
+  }
+
+  .working-view .mobile-activity-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    justify-content: flex-start;
+  }
+
+  .working-view .mobile-activity-node {
+    width: 12px;
+    color: #84928a;
+    font-size: 10px;
+    line-height: 1;
+    text-align: center;
+  }
+
+  .working-view .mobile-activity-dots {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .working-view .mobile-activity-dots i {
+    display: block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+  }
+
+  .dashboard-action-row {
+    display: grid;
+    grid-area: actions;
+    grid-template-columns: minmax(0, 1fr) 50px;
+    align-items: stretch;
+    gap: 8px;
+    height: 50px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+
+  .mobile-action-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid #ebe7de;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .agent-action-list {
+    display: contents;
+  }
+
+  .working-view .agent-status-steps {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    padding: 6px 8px;
+    border: 1px solid #e0e7e2;
+    border-radius: 10px;
+    background: #f7f9f7;
+    flex-shrink: 0;
+  }
+
+  .working-view .agent-status-steps li {
+    display: block;
+    width: 15px;
+    height: 15px;
+  }
+
+  .working-view .agent-node-icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  .working-view .console-surprise-details {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .working-view .console-surprise-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 36px;
+    border: 1px solid #dfe7e1;
+    border-radius: 10px;
+    background: #ffffff;
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 650;
+  }
+
+  .working-view .console-surprise-details[open] {
+    position: fixed;
+    right: 10px;
+    bottom: 66px;
+    left: 10px;
+    z-index: 30;
+    height: auto;
+    padding: 12px;
+    border: 1px solid #dfe7e1;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+  }
+
+  .working-view .console-surprise-details[open] > summary {
+    justify-content: flex-end;
+    height: 24px;
+    margin-bottom: 6px;
+    border: 0;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .working-view .agent-action-list .simple-alert {
+    position: fixed;
+    right: 10px;
+    bottom: 66px;
+    left: 10px;
+    z-index: 20;
+    width: auto;
+  }
+
+  .mobile-weather-badge {
+    position: relative;
+    display: grid;
+    width: 50px;
+    height: 50px;
+    place-items: center;
+    border: 1px solid #ebe7de;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .mobile-weather-badge:not([open]) > span {
+    display: none;
+  }
+
+  .mobile-weather-badge[open] > span {
+    position: fixed;
+    right: 10px;
+    bottom: 66px;
+    z-index: 30;
+    padding: 8px 12px;
+    border: 1px solid #dfe7e1;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    font-size: 11px;
+    white-space: nowrap;
   }
 }

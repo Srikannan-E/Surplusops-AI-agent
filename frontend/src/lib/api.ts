@@ -3,6 +3,55 @@ import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, HotelRecordData, 
 const API_BASE = import.meta.env.VITE_API_BASE_URL
   ?? `${window.location.protocol}//${window.location.hostname}:8000`
 
+export const portalCapabilityStorageKey = (batchId: string) => `surplusops.portal-capabilities.${batchId}`
+export const portalCapabilitiesUpdatedEvent = 'surplusops:portal-capabilities-updated'
+
+export function getLinkedJobId(search = window.location.search): string | null {
+  const batchId = new URLSearchParams(search).get('job')?.trim()
+  return batchId || null
+}
+
+export function buildPortalShareHref(path: string, batchId: string, capability: string): string {
+  const separator = path.includes('?') ? '&' : '?'
+  return `${path}${separator}job=${encodeURIComponent(batchId)}#cap=${encodeURIComponent(capability)}`
+}
+
+function capabilityMatchesScope(capability: string, batchId: string, scope: string): boolean {
+  if (!capability.includes('.')) return true
+  const [body] = capability.split('.', 2)
+  if (!body) return false
+  try {
+    const base64 = body.replace(/-/g, '+').replace(/_/g, '/')
+    const claims = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))) as {
+      batch_id?: unknown
+      scope?: unknown
+    }
+    return claims.batch_id === batchId && claims.scope === scope
+  } catch {
+    return false
+  }
+}
+
+function portalAuthorizationHeaders(batchId: string, scope: string): Record<string, string> {
+  const urlCapability = new URLSearchParams(window.location.hash.slice(1)).get('cap')
+  const capability = urlCapability && capabilityMatchesScope(urlCapability, batchId, scope) ? urlCapability : null
+  if (capability) return { Authorization: `Bearer ${capability}` }
+
+  const saved = window.localStorage.getItem(portalCapabilityStorageKey(batchId))
+  if (!saved) return {}
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const scopedCapability = (parsed as Record<string, unknown>)[scope]
+    return typeof scopedCapability === 'string'
+      ? { Authorization: `Bearer ${scopedCapability}` }
+      : {}
+  } catch {
+    window.localStorage.removeItem(portalCapabilityStorageKey(batchId))
+    return {}
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
@@ -22,6 +71,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = typeof body?.detail === 'string'
       ? body.detail
       : 'Request rejected. Check the form fields and try again.'
+    if (response.status === 403 && detail === 'A valid portal link for this job is required.') {
+      throw new Error(
+        'This portal tab is not linked to the active rescue. Open it using the matching Share link or QR in Demo controls. If the rescue started before portal links were issued, start a new demo rescue.',
+      )
+    }
     if (response.status === 404 && detail === 'Not Found') {
       throw new Error(`The backend does not recognize ${path}. Restart it from the current backend/app/main.py so event menus and hall QR links are available.`)
     }
@@ -111,9 +165,16 @@ export function sendJobCommand(
   actor: string,
   payload: Record<string, unknown> = {},
 ) {
-  return request<DemoJob>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
+  const scope = actor === 'composter' ? 'compost'
+    : actor === 'driver' ? 'driver'
+      : actor === 'recipient' ? window.location.pathname.includes('charity') ? 'charity' : 'food_bank'
+        : actor === 'organiser' ? 'organiser'
+          : null
+  const headers = scope ? portalAuthorizationHeaders(batchId, scope) : {}
+  return request<DemoJob & { portal_capabilities?: Record<string, string> }>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
     method: 'POST',
     body: JSON.stringify({ type, actor, payload, idempotency_key: crypto.randomUUID() }),
+    headers,
   })
 }
 
@@ -121,14 +182,26 @@ export function sendPartnerReply(batchId: string, partner: 'food_bank' | 'charit
   return request<{ reply: string; decision: Record<string, unknown> }>(`/api/jobs/${encodeURIComponent(batchId)}/partner-replies`, {
     method: 'POST',
     body: JSON.stringify({ partner, text }),
+    headers: portalAuthorizationHeaders(batchId, partner),
   })
 }
 
 export function sendSurpriseUpdate(batchId: string, text: string) {
-  return request<{ decision: Record<string, unknown> }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
+  return request<{ decision: Record<string, unknown>; job?: DemoJob }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
     method: 'POST',
     body: JSON.stringify({ text }),
+    headers: portalAuthorizationHeaders(batchId, portalScopeForCurrentPage()),
   })
+}
+
+function portalScopeForCurrentPage(): string {
+  const path = window.location.pathname
+  if (path.includes('/portal/food-bank')) {
+    return new URLSearchParams(window.location.search).get('tab') === 'collection' ? 'driver' : 'food_bank'
+  }
+  if (path.includes('/portal/charity')) return 'charity'
+  if (path.includes('/portal/compost')) return 'compost'
+  return 'organiser'
 }
 
 export function getJobStreamUrl(batchId: string) {

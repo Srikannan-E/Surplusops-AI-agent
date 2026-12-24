@@ -6,6 +6,7 @@ import { ConsolePage } from './ConsolePage'
 import { CharityPortalPage, ComposterPortalPage, DriverPortalPage, FoodBankPortalPage, RecipientPortalPage } from './Portals'
 import { EventHubPage } from './EventHubPage'
 import { MemoryRouter } from 'react-router-dom'
+import { portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey } from '../lib/api'
 
 vi.mock('../lib/useJobSync', () => ({ useJobSync: vi.fn() }))
 const apiMocks = vi.hoisted(() => ({
@@ -136,6 +137,17 @@ function setJob(job: DemoJob, command = vi.fn().mockResolvedValue(job)) {
   return command
 }
 
+function mockGeolocation() {
+  Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: {
+      getCurrentPosition: vi.fn((success: PositionCallback) => success({
+        coords: { latitude: 25.2048, longitude: 55.2708 } as GeolocationCoordinates,
+      } as GeolocationPosition)),
+    },
+  })
+}
+
 describe('ConsolePage three-state presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -220,6 +232,7 @@ describe('ConsolePage three-state presentation', () => {
 
   afterEach(() => {
     cleanup()
+    window.localStorage.removeItem(portalCapabilityStorageKey('DEMO-TEST-1'))
     window.history.replaceState({}, '', '/')
   })
 
@@ -245,12 +258,14 @@ describe('ConsolePage three-state presentation', () => {
   it('creates a menu-free event with contact and pickup details', async () => {
     apiMocks.getFoodEvents.mockResolvedValue([])
     apiMocks.createFoodEvent.mockImplementation(async (event) => event)
+    mockGeolocation()
     render(<MemoryRouter><EventHubPage /></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Create event' }))
     fireEvent.change(screen.getByLabelText('Event name'), { target: { value: 'Small gathering' } })
     fireEvent.change(screen.getByLabelText('Venue'), { target: { value: 'Community hall' } })
     fireEvent.change(screen.getByLabelText('Person in charge · phone'), { target: { value: 'PIC · +971 50 000 0000' } })
     fireEvent.change(screen.getByLabelText('Pickup address'), { target: { value: 'Service entrance' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Capture required pickup coordinates' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save event' }))
 
     await waitFor(() => expect(apiMocks.createFoodEvent).toHaveBeenCalledWith(expect.objectContaining({
@@ -312,14 +327,15 @@ describe('ConsolePage three-state presentation', () => {
       .getByText(/^\d{2}:\d{2}$/)).toBeTruthy()
   })
 
-  it('submits free-text partner replies without showing operational-update controls', async () => {
+  it('submits partner replies separately from the surprise-update inbox', async () => {
     const job = makeJob({ status: 'OFFERING', current_tier: 1 })
     setJob(job)
     apiMocks.sendPartnerReply.mockResolvedValue({ reply: 'Could you confirm the pickup time?' })
     render(<FoodBankPortalPage />)
 
     expect(screen.queryByText('Report an operational update')).toBeNull()
-    expect(screen.queryByLabelText('What changed?')).toBeNull()
+    expect(screen.getByRole('region', { name: 'Send update to agent' })).toBeTruthy()
+    expect(screen.getByLabelText('Describe the unexpected update')).toBeTruthy()
     fireEvent.change(await screen.findByLabelText('Your reply'), { target: { value: 'We can take 20 kg after 1 am.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask the agent to review' }))
     await waitFor(() => expect(apiMocks.sendPartnerReply).toHaveBeenCalledWith(
@@ -329,13 +345,36 @@ describe('ConsolePage three-state presentation', () => {
     expect(apiMocks.sendSurpriseUpdate).not.toHaveBeenCalled()
   })
 
-  it('does not show operational-update panels in simulation portals', () => {
+  it('submits unexpected portal updates to the planner', async () => {
+    const job = makeJob()
+    setJob(job)
+    apiMocks.sendSurpriseUpdate.mockResolvedValue({
+      decision: {
+        update_type: 'vehicle_delay',
+        chosen_action: 'wait',
+        rationale: 'The delayed pickup still fits the safe window.',
+      },
+    })
+    render(<FoodBankPortalPage />)
+
+    fireEvent.change(await screen.findByLabelText('Describe the unexpected update'), {
+      target: { value: 'Vehicle delayed 40 minutes.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to review update' }))
+    await waitFor(() => expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledWith(
+      job.batch_id, 'Vehicle delayed 40 minutes.',
+    ))
+    expect(await screen.findByText(/Classified as vehicle_delay; selected wait/)).toBeTruthy()
+  })
+
+  it('shows the surprise-update inbox without the removed operational-update panel', () => {
     const pages = [FoodBankPortalPage, CharityPortalPage, ComposterPortalPage, DriverPortalPage]
     for (const Page of pages) {
       setJob(makeJob())
       const { unmount } = render(<Page />)
       expect(screen.queryByText('Report an operational update')).toBeNull()
-      expect(screen.queryByLabelText('What changed?')).toBeNull()
+      expect(screen.getByRole('region', { name: 'Send update to agent' })).toBeTruthy()
+      expect(screen.getByLabelText('Describe the unexpected update')).toBeTruthy()
       unmount()
     }
   })
@@ -347,6 +386,49 @@ describe('ConsolePage three-state presentation', () => {
     const setupLink = await screen.findByRole('link', { name: 'Event setup' })
     expect(setupLink.getAttribute('href')).toBe('/')
     expect(screen.queryByRole('button', { name: 'Event setup' })).toBeNull()
+  })
+
+  it('updates portal links and QR codes when capabilities arrive while Demo controls are open', async () => {
+    const job = makeJob({
+      status: 'OFFERING',
+      events: [{ ...makeEvent('CHEF_CONFIRMED', 'Chef confirmed the food.'), actor: 'chef' }],
+    })
+    const capabilities = {
+      food_bank: 'food-token',
+      driver: 'driver-token',
+      charity: 'charity-token',
+      compost: 'compost-token',
+    }
+    const command = vi.fn(async () => {
+      window.localStorage.setItem(portalCapabilityStorageKey(job.batch_id), JSON.stringify(capabilities))
+      window.dispatchEvent(new Event(portalCapabilitiesUpdatedEvent))
+      return job
+    })
+    setJob(job, command)
+    render(<ConsolePage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Demo' }))
+
+    expect(screen.getByRole('dialog', { name: 'Demo controls' })).toBeTruthy()
+    expect(screen.getByText(/Secure links are missing for this confirmed rescue/)).toBeTruthy()
+    expect(screen.getAllByText('QR after confirmation')).toHaveLength(4)
+    fireEvent.click(screen.getByRole('button', { name: 'Restore links for this rescue' }))
+
+    expect(await screen.findByLabelText('Food Bank portal QR code')).toBeTruthy()
+    expect(screen.getByLabelText('Driver portal QR code')).toBeTruthy()
+    expect(screen.getByLabelText('Charity portal QR code')).toBeTruthy()
+    expect(screen.getByLabelText('Compost portal QR code')).toBeTruthy()
+    const links = within(screen.getByLabelText('Shareable partner portal links'))
+      .getAllByRole('link', { name: 'Open ↗' })
+    expect(links).toHaveLength(4)
+    expect(links[0]?.getAttribute('href')).toContain('job=DEMO-TEST-1#cap=food-token')
+    expect(screen.queryByText('QR after confirmation')).toBeNull()
+    expect(screen.queryByText(/Secure links are missing for this confirmed rescue/)).toBeNull()
+    expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', {
+      dishes: job.dishes,
+      untouched_confirmed: job.untouched_confirmed,
+      handling_history_confirmed: false,
+      estimated_weight_kg: job.estimated_weight_kg,
+    })
   })
 
   it('shows Menu intake only for events with a saved menu', async () => {
@@ -404,6 +486,7 @@ describe('ConsolePage three-state presentation', () => {
     render(<ConsolePage />)
 
     expect(screen.getByRole('heading', { name: 'Rescue in progress: Finding a home' })).toBeTruthy()
+    expect(document.querySelector('.countdown-ring')?.getAttribute('data-timer')).toBe('high')
     expect(screen.getByText('24 kg')).toBeTruthy()
     expect(screen.getByText('Time left to place it safely')).toBeTruthy()
     expect(screen.queryByText('Rescue ladder')).toBeNull()
@@ -497,6 +580,70 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.queryByText(/Local temperature checked: 24°C/)).toBeNull()
   })
 
+  it('updates the hero, timeline, agent code, and weather together for the active scenario', async () => {
+    const declined = {
+      ...makeEvent('OFFER_DECLINED', 'Food Bank declined the extra surplus.'),
+      seq: 4,
+      id: 4,
+      payload: { recipient: 'Food Bank', reason: 'More than expected' },
+    }
+    const weather = {
+      ...makeEvent('TOOL_CALL', 'Current weather checked.'),
+      seq: 5,
+      id: 5,
+      payload: {
+        name: 'get_weather',
+        outputs: { available: true, temperature_c: 29, conditions: 'Rain', wind_speed_kmh: 18 },
+      },
+    }
+    setJob(makeJob({
+      status: 'COMPOST_REQUESTED',
+      scenario: 'nobody_accepts',
+      estimated_weight_kg: 15,
+      remaining_safe_seconds: 0,
+      current_tier: 3,
+      pickup_location_coordinates: { latitude: 25.2, longitude: 55.27 },
+      compost_scheduled_at: '2026-12-15T15:03:00+04:00',
+      events: [
+        makeEvent('CHEF_CONFIRMED', 'Chef confirmed 15 kg.'),
+        makeEvent('OFFER_SENT', 'Offer sent to Food Bank.'),
+        declined,
+        makeEvent('COMPOST_REQUESTED', 'Compost collection requested.'),
+        weather,
+      ],
+    }))
+    render(<ConsolePage />)
+
+    expect(screen.getByRole('heading', { name: 'Rescue in progress: Nobody could take it' })).toBeTruthy()
+    expect(screen.getByText('15 kg')).toBeTruthy()
+    expect(screen.getByText('Collection code is ready to share')).toBeTruthy()
+    expect(screen.getByLabelText('00:00 time left')).toBeTruthy()
+    expect(document.querySelector('.countdown-ring')?.getAttribute('data-timer')).toBe('ended')
+    const timeline = screen.getByRole('region', { name: 'Process timeline' })
+    expect(within(timeline).getByText('Food Bank').closest('li')?.textContent).toContain('No')
+    expect(within(timeline).getByText('Compost').closest('li')?.textContent).toContain('Now')
+    expect(within(timeline).getByText('Chef').closest('li')?.textContent).toContain('15kg')
+    expect(await screen.findByText('321654')).toBeTruthy()
+    expect(screen.getByText('Codes').closest('li')?.className).toContain('agent-node-done')
+    expect(within(screen.getByRole('region', { name: 'Weather check' })).getAllByText(/Rain, 29°C/).length).toBeGreaterThan(0)
+    expect(screen.getByLabelText('Weather: Rain, 29°C · wind 18 km/h').textContent).toContain('Rain, 29°C')
+  })
+
+  it('changes the finding-a-home copy when the surplus is bigger than expected', () => {
+    setJob(makeJob({
+      status: 'OFFERING',
+      scenario: 'bigger_expected',
+      current_tier: 2,
+      events: [makeEvent('OFFER_DECLINED', 'Food Bank declined.'), makeEvent('OFFER_SENT', 'Offer sent to charity.')],
+    }))
+    render(<ConsolePage />)
+
+    expect(screen.getByRole('heading', { name: 'Rescue in progress: More than expected' })).toBeTruthy()
+    expect(screen.getByText('Time left to place the extra food')).toBeTruthy()
+    const timeline = screen.getByRole('region', { name: 'Process timeline' })
+    expect(within(timeline).getByText('Charity').closest('li')?.textContent).toContain('Now')
+  })
+
   it('shows the DONE state, meal estimate, record link, and new-job action', () => {
     setJob(makeJob({
       status: 'SEALED',
@@ -510,7 +657,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByRole('button', { name: 'Start another' })).toBeTruthy()
   })
 
-  it('loads the server-built RecordData in the Record tab and links to its PDF', async () => {
+  it('shows the server-built record identifier and links to its PDF', async () => {
     setJob(makeJob({ status: 'ACCEPTED', current_tier: 1, selected_recipient: 'uae-food-bank' }))
     render(<ConsolePage />)
 
@@ -518,13 +665,7 @@ describe('ConsolePage three-state presentation', () => {
     const dialog = screen.getByRole('dialog', { name: 'Details' })
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Record' }))
 
-    expect(await within(dialog).findByText((_, element) =>
-      element?.tagName === 'P'
-      && element.textContent?.includes('donation')
-      && element.textContent.includes('2026-11-16T22:00:00+04:00')
-      && element.textContent.includes('HR-TEST'),
-    )).toBeTruthy()
-    expect(within(dialog).getByText('Vegetable biryani')).toBeTruthy()
+    expect(await within(dialog).findByText('donation · Record HR-TEST')).toBeTruthy()
     expect(apiMocks.getHotelRecord).toHaveBeenCalledWith('DEMO-TEST-1')
     expect(within(dialog).getByRole('link', { name: 'Download record' }).getAttribute('href')).toBe('http://localhost:8000/api/jobs/DEMO-TEST-1/record.pdf?variant=auto')
   })
@@ -693,7 +834,7 @@ describe('ConsolePage three-state presentation', () => {
     })
 
     expect(await screen.findByRole('heading', { name: 'Does this look right?' })).toBeTruthy()
-    expect(screen.getByRole('spinbutton', { name: 'Approximate leftover weight in kilograms' })).toBeTruthy()
+    expect(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' })).toBeTruthy()
     expect(apiMocks.analyzeEventLeftovers).toHaveBeenCalledTimes(3)
     expect(apiMocks.analyzeEventLeftovers).toHaveBeenLastCalledWith(demoEvent.id, expect.objectContaining({
       voice_note: 'Three trays, still hot and never served.',
@@ -746,7 +887,7 @@ describe('ConsolePage three-state presentation', () => {
     await getToCheckView()
 
     fireEvent.click(screen.getByRole('button', { name: 'Looks right' }))
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate leftover weight in kilograms' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' }), {
       target: { value: '8.5' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
@@ -774,7 +915,7 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(await screen.findByLabelText('Short description (optional)'), {
       target: { value: 'Three trays of vegetable biryani remain in the back of house.' },
     })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Voice intake approximate weight in kilograms' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' }), {
       target: { value: '18.5' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Start rescue' }))
@@ -800,15 +941,17 @@ describe('ConsolePage three-state presentation', () => {
       command,
       refresh: vi.fn().mockResolvedValue(undefined),
     })
+    mockGeolocation()
     window.history.replaceState({}, '', '/intake?quick=1')
     render(<ConsolePage />)
     fireEvent.change(await screen.findByLabelText('Event and venue'), { target: { value: 'Small gathering · Community hall' } })
-    fireEvent.change(screen.getByLabelText('PIC contact / mobile'), { target: { value: 'PIC · +971 50 000 0000' } })
+    fireEvent.change(screen.getByLabelText('PIC contact'), { target: { value: 'PIC · +971 50 000 0000' } })
     fireEvent.change(screen.getByLabelText('Pickup address'), { target: { value: 'Service entrance' } })
-    fireEvent.change(screen.getByLabelText('Food details · type or voice'), { target: { value: 'Three untouched trays of biryani' } })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate total weight (kg)' }), { target: { value: '12' } })
-    fireEvent.click(screen.getByLabelText('I confirm this food is untouched and never served'))
-    fireEvent.click(screen.getByLabelText('I know the food’s handling and temperature history'))
+    fireEvent.change(screen.getByLabelText('Food details'), { target: { value: 'Three untouched trays of biryani' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' }), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Capture required pickup coordinates' }))
+    fireEvent.click(screen.getByLabelText('Untouched and never served'))
+    fireEvent.click(screen.getByLabelText('Handling and temperature history known'))
     const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][capture="environment"]')
     if (!photoInput) throw new Error('Quick-rescue image input was not rendered.')
     fireEvent.change(photoInput, { target: { files: [new File(['food'], 'surplus.jpg', { type: 'image/jpeg' })] } })
@@ -823,19 +966,19 @@ describe('ConsolePage three-state presentation', () => {
     })))
   })
 
-  it('keeps a partly served batch out of human-consumption routing', async () => {
+  it('requires the untouched-food safety confirmation before starting a photo rescue', async () => {
     const job = makeJob()
     setJob(job)
     render(<ConsolePage />)
     await getToCheckView()
     fireEvent.click(screen.getByRole('button', { name: 'Looks right' }))
 
-    expect(screen.getByText('Only food kept in the back-of-house and never served can go to people.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Not sure — compost only' }))
+    expect(screen.getByText('Confirm 100% untouched, back-of-house food with known handling history.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
     expect(vi.mocked(useJobSync).mock.results[0]?.value.command).toHaveBeenCalledWith(
       'CHEF_CONFIRMED',
       'chef',
-      expect.objectContaining({ untouched_confirmed: false }),
+      expect.objectContaining({ untouched_confirmed: true }),
     )
   })
 

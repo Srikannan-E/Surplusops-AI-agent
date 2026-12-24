@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { getActiveJob, getJob, getJobStreamUrl, sendJobCommand } from './api'
+import {
+  getActiveJob, getJob, getJobStreamUrl, getLinkedJobId, portalCapabilitiesUpdatedEvent,
+  portalCapabilityStorageKey, sendJobCommand,
+} from './api'
 import type { DemoJob, JobCommandType } from '../types'
 import { JobSyncContext } from './JobSyncContext'
 
 export function JobSyncProvider({ children }: { children: ReactNode }) {
+  const linkedBatchId = getLinkedJobId()
   const [job, setJob] = useState<DemoJob | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -41,7 +45,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
     let pollTimer = 0
     const load = async () => {
       try {
-        const current = await getActiveJob()
+        const current = linkedBatchId ? await getJob(linkedBatchId) : await getActiveJob()
         if (!active) return
         updateJob(current)
         setError('')
@@ -60,7 +64,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
       active = false
       window.clearTimeout(pollTimer)
     }
-  }, [updateJob])
+  }, [linkedBatchId, updateJob])
 
   const batchId = job?.batch_id
   useEffect(() => {
@@ -84,6 +88,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
     source.onmessage = receive
     source.onerror = () => setReconnecting(true)
     const pollTimer = window.setInterval(() => {
+      if (source.readyState === EventSource.OPEN) return
       getJob(batchId)
         .then((current) => {
           if (active) {
@@ -98,7 +103,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
             setReconnecting(true)
           }
         })
-    }, 1000)
+    }, 3000)
     return () => {
       active = false
       source.close()
@@ -113,7 +118,13 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
     setPending(true)
     try {
       const updated = await sendJobCommand(currentJob.batch_id, type, actor, payload)
-      updateJob(updated)
+      if (updated.portal_capabilities) {
+        localStorage.setItem(portalCapabilityStorageKey(currentJob.batch_id), JSON.stringify(updated.portal_capabilities))
+        window.dispatchEvent(new Event(portalCapabilitiesUpdatedEvent))
+      }
+      const jobSnapshot = { ...updated }
+      delete jobSnapshot.portal_capabilities
+      updateJob(jobSnapshot)
       setError('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The command was rejected.')

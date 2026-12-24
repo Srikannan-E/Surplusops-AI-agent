@@ -110,7 +110,41 @@ class JudgementTests(unittest.TestCase):
             earliest_time="after the safe window",
             confidence=0.99,
         )
-        self.assertNotIn("accept", {action["id"] for action in legal_reply_actions(reply, self.job)})
+        self.assertEqual(
+            [action["id"] for action in legal_reply_actions(reply, self.job)],
+            ["decline"],
+        )
+
+    def test_earliest_time_reply_gets_a_concrete_counter_only_inside_remaining_window(self):
+        reply = PartnerReply(
+            intent="partial",
+            quantity_kg=20,
+            items=["Vegetable biryani"],
+            earliest_time="after 1 am",
+            confidence=0.9,
+        )
+        actions = legal_reply_actions(reply, self.job)
+        counter = next(action for action in actions if action["id"] == "counter")
+        self.assertEqual(counter["quantity_kg"], 20)
+        self.assertEqual(counter["items"], ["Vegetable biryani"])
+        self.assertEqual(counter["pickup_within_minutes"], 25)
+
+        def unavailable_model(*_args, **_kwargs):
+            raise RuntimeError("model unavailable")
+
+        selected, _ = choose_reply_action(
+            reply,
+            actions,
+            self.job,
+            call_model=unavailable_model,
+        )
+        self.assertEqual(selected["id"], "counter")
+
+        self.job["remaining_safe_seconds"] = 34 * 60
+        self.assertEqual(
+            [action["id"] for action in legal_reply_actions(reply, self.job)],
+            ["decline"],
+        )
 
     def test_unqualified_accept_means_the_offered_quantity(self):
         reply = PartnerReply(intent="accept", confidence=0.95)

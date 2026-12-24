@@ -366,16 +366,47 @@ def legal_reply_actions(
                 "quantity_kg": quantity,
                 "items": selected_items,
             })
-    if reply.intent in {"counter", "delay"}:
+    if reply.earliest_time and reply.intent in {"accept", "partial", "counter", "delay"}:
         remaining_minutes = max(0, int(job.get("remaining_safe_seconds", 0))) // 60
-        if reply.earliest_time and remaining_minutes > pickup_eta_minutes + safety_buffer_minutes:
-            actions.insert(0, {"id": "counter", "action": "counter"})
+        earliest = reply.earliest_time.casefold()
+        explicitly_outside_window = any(
+            phrase in earliest
+            for phrase in ("after the safe window", "after the window", "outside the window", "after expiry")
+        )
+        confirmed_quantity = max(0.0, float(job.get("estimated_weight_kg", 0)))
+        counter_quantity = reply.quantity_kg if reply.quantity_kg is not None else confirmed_quantity
+        counter_items = reply.items or list(job.get("approved_items") or job.get("dishes", []))
+        preferred_recipient = str(job.get("preferred_recipient_name", "")).casefold()
+        minimum_kg = (
+            20 if partner == "charity" and "charity a" in preferred_recipient
+            else 5 if partner == "charity"
+            else 1
+        )
+        counter_is_valid = (
+            minimum_kg <= counter_quantity <= confirmed_quantity
+            and bool(counter_items)
+            and set(counter_items).issubset(set(job.get("approved_items") or job.get("dishes", [])))
+        )
+        if (
+            not explicitly_outside_window
+            and remaining_minutes > pickup_eta_minutes + safety_buffer_minutes
+            and counter_is_valid
+        ):
+            actions.insert(0, {
+                "id": "counter",
+                "action": "counter",
+                "quantity_kg": counter_quantity,
+                "items": counter_items,
+                "pickup_within_minutes": remaining_minutes - pickup_eta_minutes - safety_buffer_minutes,
+            })
     return actions
 
 
 def deterministic_reply_action(reply: PartnerReply, actions: list[dict[str, Any]]) -> dict[str, Any]:
     if reply.confidence < 0.6 or reply.intent in {"question", "other"}:
         preferred = "ask"
+    elif reply.earliest_time and reply.intent in {"accept", "partial", "counter", "delay"}:
+        preferred = "counter"
     elif reply.intent in {"accept", "partial"}:
         preferred = "accept" if reply.intent == "accept" else "partial_accept"
     elif reply.intent in {"counter", "delay"}:

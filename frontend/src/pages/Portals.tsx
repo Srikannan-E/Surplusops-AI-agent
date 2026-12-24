@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { getRecipientDeliveryPin, getRecords, sendPartnerReply } from '../lib/api'
+import { getRecipientDeliveryPin, getRecords, sendPartnerReply, sendSurpriseUpdate } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, PortalRecord } from '../types'
 import './JobConsole.css'
@@ -209,6 +209,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
         : job.status === 'COMPOST_REQUESTED' || job.cancelled ? <section className="portal-state-card stop-state"><span className="state-symbol">!</span><h2>Offer cancelled</h2><p>Do not collect or consume. The batch has been stopped and routed away from human consumption.</p></section>
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>{job.heads_up_sent && !job.end_of_service_outcome ? 'Waiting for end of service' : 'No open offer'}</h2><p>{job.heads_up_sent ? 'The heads-up is only an estimate. A confirmed offer will appear after the chef reports actual surplus.' : 'An incoming offer will appear here when the chef confirms intake on the command console.'}</p></section>}
       <JudgementPanel batchId={job.batch_id} partner={targetTier === 1 ? 'food_bank' : 'charity'} showReply={awaiting} />
+      <PortalSurpriseUpdatePanel batchId={job.batch_id} />
     </div>
   </PortalFrame>
 }
@@ -247,6 +248,40 @@ function JudgementPanel({ batchId, partner, showReply = false }: {
       <h2>Reply with a message</h2>
       <label className="portal-field">Your reply<textarea maxLength={1200} required value={replyText} onChange={(event) => setReplyText(event.target.value)} placeholder="For example: We can take 20 kg after 1 am, if the driver is available." /></label>
       <button className="button button-outline portal-wide" disabled={pending || !replyText.trim()} type="submit">Ask the agent to review</button>
+    </form>
+    {message && <p role="status">{message}</p>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </section>
+}
+
+function PortalSurpriseUpdatePanel({ batchId }: { batchId: string }) {
+  const [text, setText] = useState('')
+  const [pending, setPending] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setPending(true)
+    setMessage('')
+    setError('')
+    try {
+      const result = await sendSurpriseUpdate(batchId, text)
+      const decision = result.decision
+      setMessage(`Classified as ${String(decision.update_type ?? 'other')}; selected ${String(decision.chosen_action ?? 'wait')}. ${String(decision.rationale ?? '')}`)
+      setText('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The update could not be submitted.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <section aria-label="Send update to agent" className="offer-card portal-surprise-update">
+    <form onSubmit={(event) => void submit(event)}>
+      <h2>Send context to the agent</h2>
+      <label className="portal-field">Describe the unexpected update<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Vehicle delay, event running late, or a rejected dish..." /></label>
+      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Reviewing…' : 'Ask agent to review update'}</button>
     </form>
     {message && <p role="status">{message}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
@@ -382,6 +417,7 @@ function DriverPortalContent() {
         {formError && <p className="inline-error" role="alert">{formError}</p>}
       </section>
       <JudgementPanel batchId={job.batch_id} />
+      <PortalSurpriseUpdatePanel batchId={job.batch_id} />
     </div>
   </PortalFrame>
 }
@@ -459,6 +495,7 @@ function ComposterPortalContent() {
         : confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Booking confirmed</h2><p>The simulated compost outcome is recorded in the tamper-evident audit package.</p></section>
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No compost request yet</h2><p>If recipient routing is unsafe or unsuccessful, the agent will create a compost fallback request here.</p></section>}
       <JudgementPanel batchId={job.batch_id} partner="compost" showReply={requested} />
+      <PortalSurpriseUpdatePanel batchId={job.batch_id} />
     </div>
   </PortalFrame>
 }

@@ -23,7 +23,7 @@ try:
 except ImportError:
     pass
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile, File
+from fastapi import FastAPI, Header, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 from starlette.responses import Response, StreamingResponse
@@ -57,6 +57,7 @@ from app.domain.storage import (
     delete_food_bank_event_notice,
     get_command_result,
     get_job,
+    get_job_update_info,
     list_events,
     list_food_events,
     list_records,
@@ -74,6 +75,7 @@ from app.domain.storage import (
     get_venue_stats,
     record_job_memory,
 )
+from app.domain.capabilities import create_portal_capabilities, verify_portal_capability
 from app.domain.record import RecordData, build_record
 from app.domain.record_pdf import render_pdf
 from app.domain.recipients import RECIPIENTS, get_recipient, eligible_recipients
@@ -84,10 +86,8 @@ from app.agent_tools import (
     execute_tool,
     parse_menu,
     policy_gate,
-    propose_tool_call,
 )
 from app.graph.workflow import run_rescue, safety_gate
-from app.ai.agent_loop import run_agent_loop
 from app.ai.judgement import (
     PartnerReply,
     PartnerReplyRequest,
@@ -182,6 +182,7 @@ def _save_scheduler_snapshot(snapshot: dict[str, Any]) -> None:
         for key, value in snapshot.items()
         if key not in {"audit", "events", "server_time", "allocations", "delivery_pin", "pickup_code", "compost_otp"}
     }
+    persisted["clock_anchor"] = snapshot.get("server_time") or datetime.now(timezone.utc).isoformat()
     current = get_job(snapshot["batch_id"])
     if current is not None:
         for key in ("delivery_pin", "pickup_code", "compost_otp"):
@@ -1038,6 +1039,8 @@ def _event_summary(event_type: str, payload: dict[str, Any]) -> str:
 
 def _event_envelope(event: dict[str, Any], seq: int) -> dict[str, Any]:
     metadata = event["metadata"]
+    payload = dict(metadata.get("payload", metadata))
+    payload.pop("untrusted_text", None)
     simulated = metadata.get(
         "simulated",
         event["status"].startswith("SIMULATED") or event["event_type"] in {
@@ -1053,7 +1056,7 @@ def _event_envelope(event: dict[str, Any], seq: int) -> dict[str, Any]:
         "actor": metadata.get("actor", "agent"),
         "simulated": simulated,
         "type": event["event_type"],
-        "payload": metadata.get("payload", metadata),
+        "payload": payload,
         "prev_hash": event["previous_hash"],
         "hash": event["event_hash"],
         "summary": event["summary"],
@@ -1214,31 +1217,7 @@ def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
         ("rank_recipients", {"recipient_names": ["Kitchens and charities", "Food Bank", "Compost"]}, "Rank allowed destinations for the current event."),
         ("estimate_eta", {"origin": [55.2708, 25.2048], "destination": [55.31, 25.22]}, "Estimate the route with straight-line fallback."),
     ]
-    goal = "Place only confirmed untouched surplus safely before the deterministic safe window closes."
-    for index, (name, inputs, rationale) in enumerate(plan):
-        if index < 3:
-            proposal, usage, failure = propose_tool_call(goal, name, inputs, job)
-            job["agent_llm_calls"] = int(job.get("agent_llm_calls", 0)) + 1
-            job["token_usage"]["calls"] += 1
-            job["token_usage"]["prompt_tokens"] += usage["prompt_tokens"]
-            job["token_usage"]["output_tokens"] += usage["output_tokens"]
-            if failure:
-                _append_job_event(job, "FALLBACK", "agent", False, {
-                    "name": name,
-                    "reason": failure,
-                    "rationale": "LLM unavailable; executing the deterministic next step.",
-                })
-            elif proposal:
-                proposed_inputs = proposal.get("args")
-                if proposed_inputs == inputs:
-                    inputs = proposed_inputs
-                else:
-                    _append_job_event(job, "POLICY_BLOCK", "agent", False, {
-                        "name": name,
-                        "inputs": proposed_inputs if isinstance(proposed_inputs, dict) else {},
-                        "reason": "The proposed arguments changed deterministic event or photo context.",
-                        "rationale": "Only validated event data and closed-set observations may be passed to tools.",
-                    })
+    for name, inputs, rationale in plan:
         _record_tool_call(job, name, inputs, rationale)
 
     offer_inputs = {
@@ -1406,8 +1385,35 @@ def _validate_job_actor(command: JobCommand) -> None:
         raise HTTPException(status_code=403, detail="This actor cannot submit that job command.")
 
 
+def _require_portal_capability(
+    batch_id: str,
+    authorization: str | None,
+    scopes: set[str] | frozenset[str],
+) -> None:
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.casefold() != "bearer" or not verify_portal_capability(token, batch_id, scopes):
+        raise HTTPException(status_code=403, detail="A valid portal link for this job is required.")
+
+
+def _portal_scope_for_command(command: JobCommand, job: dict[str, Any]) -> str | None:
+    if command.actor == "driver":
+        return "driver"
+    if command.actor == "composter":
+        return "compost"
+    if command.actor == "recipient":
+        if command.type in {"TRANSPORT_CONFIRMED", "PICKUP_CONFIRMED", "DELIVERY_CONFIRMED"}:
+            selected = str(job.get("selected_recipient") or "").casefold()
+            return "charity" if "charity" in selected else "food_bank"
+        return "charity" if int(job.get("current_tier", 1)) == 2 else "food_bank"
+    return None
+
+
 @app.post("/api/jobs/{batch_id}/commands")
-def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
+def post_job_command(
+    batch_id: str,
+    command: JobCommand,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     with _job_command_lock:
         previous = get_command_result(command.idempotency_key)
         if previous is not None:
@@ -1415,10 +1421,16 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 raise HTTPException(status_code=409, detail="Idempotency key was already used for another job.")
             response = previous["response"]
             current_job = get_job(response.get("batch_id", batch_id))
-            return _job_view(current_job) if current_job is not None else response
+            result = _job_view(current_job) if current_job is not None else response
+            if command.type == "CHEF_CONFIRMED" and command.actor == "chef":
+                result["portal_capabilities"] = create_portal_capabilities(batch_id)
+            return result
         job = get_job(batch_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Demo job not found.")
+        portal_scope = _portal_scope_for_command(command, job)
+        if portal_scope is not None:
+            _require_portal_capability(batch_id, authorization, {portal_scope})
         if command.type == "JOB_RESET":
             _append_job_event(job, "JOB_RESET", command.actor, False, {})
             job = _new_job_snapshot()
@@ -1431,6 +1443,32 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
         _validate_job_actor(command)
         payload = command.payload
         event_type = command.type
+        prior_chef_confirmation = (
+            event_type == "CHEF_CONFIRMED"
+            and command.actor == "chef"
+            and job["status"] != "DRAFT"
+            and any(
+                event["event_type"] == "CHEF_CONFIRMED"
+                and event["metadata"].get("actor") == "chef"
+                for event in list_events(batch_id)
+            )
+        )
+        if (
+            prior_chef_confirmation
+            and job.get("dishes") == payload.get("dishes")
+            and job.get("untouched_confirmed") == (payload.get("untouched_confirmed") is True)
+            and job.get("handling_history_confirmed") == (payload.get("handling_history_confirmed") is True)
+        ):
+            try:
+                same_weight = float(job.get("estimated_weight_kg")) == float(
+                    payload.get("estimated_weight_kg", job.get("estimated_weight_kg"))
+                )
+            except (TypeError, ValueError):
+                same_weight = False
+            if same_weight:
+                result = _job_view(job)
+                result["portal_capabilities"] = create_portal_capabilities(batch_id)
+                return result
         if event_type == "HEADS_UP_SENT":
             if job["status"] != "DRAFT" or not job.get("event_id"):
                 raise HTTPException(status_code=409, detail="Select a saved event before sending its heads-up.")
@@ -1823,12 +1861,6 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
                 "used_history": job["planner_history_summary"],
             })
             _log_judgement_fallback(job, "recipient_option_selection", option_metadata)
-            run_agent_loop(
-                job,
-                "chef_intake_confirmed",
-                append_event=_append_job_event,
-                record_tool_call=_record_tool_call,
-            )
             policy = safety_gate(
                 {
                     "batch_id": batch_id,
@@ -2517,12 +2549,26 @@ def post_job_command(batch_id: str, command: JobCommand) -> dict[str, Any]:
         _update_job_memory(job)
         save_job(batch_id, job)
         result = _job_view(job)
+        if command.type == "CHEF_CONFIRMED" and command.actor == "chef":
+            result["portal_capabilities"] = create_portal_capabilities(batch_id)
         save_command_result(command.idempotency_key, batch_id, result)
         return result
 
 
 @app.post("/api/jobs/{batch_id}/partner-replies")
-def post_partner_reply(batch_id: str, request: PartnerReplyRequest) -> dict[str, Any]:
+def post_partner_reply(
+    batch_id: str,
+    request: PartnerReplyRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    partner_scope = {
+        "food_bank": "food_bank",
+        "charity": "charity",
+        "compost": "compost",
+    }.get(request.partner)
+    if partner_scope is None:
+        raise HTTPException(status_code=422, detail="Unsupported partner portal.")
+    _require_portal_capability(batch_id, authorization, {partner_scope})
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -2583,11 +2629,15 @@ def post_partner_reply(batch_id: str, request: PartnerReplyRequest) -> dict[str,
         )
         event_payload = {
             "partner": request.partner,
-            "untrusted_text": request.text,
             "input_summary": reply.intent,
             "intent": reply.intent,
             "options_considered": allowed,
             "chosen_action": action_id,
+            "counter_offer": {
+                key: selected[key]
+                for key in ("quantity_kg", "items", "pickup_within_minutes")
+                if key in selected
+            } if action_id == "counter" else None,
             "reason": decision_reason,
             "rationale": selection.get("rationale", "Template fallback; no model rationale available."),
             "provider": selection.get("provider", interpretation.get("provider", "deterministic")),
@@ -2644,7 +2694,13 @@ def post_partner_reply(batch_id: str, request: PartnerReplyRequest) -> dict[str,
 
         responses = {
             "ask": "Could you clarify the quantity and earliest pickup time you can support?",
-            "counter": "Thank you. Please confirm the revised quantity or pickup time so the plan can be checked against its safe window.",
+            "counter": (
+                f"Could you collect {float(selected['quantity_kg']):g} kg within "
+                f"{int(selected['pickup_within_minutes'])} minutes? This revised pickup "
+                "time fits the remaining safe window."
+                if action_id == "counter" and "quantity_kg" in selected and "pickup_within_minutes" in selected
+                else "Could you confirm whether a revised quantity or pickup time works for you?"
+            ),
             "decline": "Thank you for letting us know. The plan will be replanned using the remaining safe options.",
         }
         current_job = get_job(batch_id)
@@ -2656,7 +2712,12 @@ def post_partner_reply(batch_id: str, request: PartnerReplyRequest) -> dict[str,
 
 
 @app.post("/api/jobs/{batch_id}/surprise-updates")
-def post_surprise_update(batch_id: str, request: SurpriseUpdateRequest) -> dict[str, Any]:
+def post_surprise_update(
+    batch_id: str,
+    request: SurpriseUpdateRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -2680,7 +2741,6 @@ def post_surprise_update(batch_id: str, request: SurpriseUpdateRequest) -> dict[
             job,
         )
         payload = {
-            "untrusted_text": request.text,
             "input_summary": update.type,
             "update_type": update.type,
             "update_details": update.model_dump(),
@@ -2711,26 +2771,31 @@ def post_surprise_update(batch_id: str, request: SurpriseUpdateRequest) -> dict[
 
 @app.get("/api/jobs/{batch_id}/stream")
 async def stream_demo_job(batch_id: str, request: Request) -> StreamingResponse:
-    if get_job(batch_id) is None:
+    if await asyncio.to_thread(get_job, batch_id) is None:
         raise HTTPException(status_code=404, detail="Demo job not found.")
+
+    def read_stream_snapshot() -> tuple[dict[str, Any] | None, bool]:
+        with _job_command_lock:
+            current_job = get_job(batch_id)
+            if current_job is None:
+                return None, False
+            active_job = get_active_job()
+            if active_job is not None and active_job["batch_id"] != batch_id:
+                return _job_view(active_job), True
+            return _job_view(current_job), False
 
     async def events():
         try:
             last_event_id = int(request.headers.get("last-event-id", "0") or 0)
         except ValueError:
             last_event_id = 0
-        with _job_command_lock:
-            current_job = get_job(batch_id)
-            active_job = get_active_job()
-            if active_job is not None and active_job["batch_id"] != batch_id:
-                snapshot = _job_view(active_job)
-            else:
-                snapshot = None
-        if snapshot is not None:
-            yield f"id: {last_event_id}\ndata: {json.dumps({'snapshot': snapshot})}\n\n"
+        initial, new_active = await asyncio.to_thread(read_stream_snapshot)
+        if initial is None:
             return
-        with _job_command_lock:
-            initial = _job_view(current_job or {})
+        last_update_info = await asyncio.to_thread(get_job_update_info, batch_id)
+        if new_active:
+            yield f"id: {last_event_id}\ndata: {json.dumps({'snapshot': initial})}\n\n"
+            return
         initial_events = initial.get("events", [])
         if last_event_id:
             pending = [event for event in initial_events if event["seq"] > last_event_id]
@@ -2745,18 +2810,14 @@ async def stream_demo_job(batch_id: str, request: Request) -> StreamingResponse:
             last_event_id = initial_events[-1]["seq"] if initial_events else 0
             yield f"id: {last_event_id}\ndata: {json.dumps({'snapshot': initial})}\n\n"
         while not await request.is_disconnected():
-            await asyncio.sleep(0.35)
-            with _job_command_lock:
-                current_job = get_job(batch_id)
-                active_job = get_active_job()
-                if current_job is None:
-                    break
-                if active_job is not None and active_job["batch_id"] != batch_id:
-                    snapshot = _job_view(active_job)
-                    new_active = True
-                else:
-                    snapshot = _job_view(current_job)
-                    new_active = False
+            await asyncio.sleep(1)
+            update_info = await asyncio.to_thread(get_job_update_info, batch_id)
+            if update_info == last_update_info:
+                continue
+            last_update_info = update_info
+            snapshot, new_active = await asyncio.to_thread(read_stream_snapshot)
+            if snapshot is None:
+                break
             if new_active:
                 yield f"id: {last_event_id}\ndata: {json.dumps({'snapshot': snapshot})}\n\n"
                 break
@@ -3238,8 +3299,15 @@ def post_nema_style_record(request: NemaStyleRecord) -> dict[str, Any]:
 
 
 @app.get("/api/demo/events/{batch_id}")
-def get_demo_events(batch_id: str) -> list[dict[str, Any]]:
-    return list_events(batch_id)
+def get_demo_events(
+    batch_id: str,
+    authorization: str | None = Header(default=None),
+) -> list[dict[str, Any]]:
+    _require_portal_capability(batch_id, authorization, {"food_bank", "driver", "charity", "compost"})
+    return [
+        _event_envelope(event, index + 1)
+        for index, event in enumerate(list_events(batch_id))
+    ]
 
 
 @app.get("/api/recipients")

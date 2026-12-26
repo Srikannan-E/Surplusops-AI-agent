@@ -388,7 +388,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.queryByRole('button', { name: 'Event setup' })).toBeNull()
   })
 
-  it('updates portal links and QR codes when capabilities arrive while Demo controls are open', async () => {
+  it('automatically restores missing portal links and QR codes when Demo controls open', async () => {
     const job = makeJob({
       status: 'OFFERING',
       events: [{ ...makeEvent('CHEF_CONFIRMED', 'Chef confirmed the food.'), actor: 'chef' }],
@@ -409,10 +409,6 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Demo' }))
 
     expect(screen.getByRole('dialog', { name: 'Demo controls' })).toBeTruthy()
-    expect(screen.getByText(/Secure links are missing for this confirmed rescue/)).toBeTruthy()
-    expect(screen.getAllByText('QR after confirmation')).toHaveLength(4)
-    fireEvent.click(screen.getByRole('button', { name: 'Restore links for this rescue' }))
-
     expect(await screen.findByLabelText('Food Bank portal QR code')).toBeTruthy()
     expect(screen.getByLabelText('Driver portal QR code')).toBeTruthy()
     expect(screen.getByLabelText('Charity portal QR code')).toBeTruthy()
@@ -423,6 +419,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(links[0]?.getAttribute('href')).toContain('job=DEMO-TEST-1#cap=food-token')
     expect(screen.queryByText('QR after confirmation')).toBeNull()
     expect(screen.queryByText(/Secure links are missing for this confirmed rescue/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Restore links for this rescue' })).toBeNull()
     expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', {
       dishes: job.dishes,
       untouched_confirmed: job.untouched_confirmed,

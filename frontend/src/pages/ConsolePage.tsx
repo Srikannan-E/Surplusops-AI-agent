@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle,
@@ -191,6 +191,10 @@ function readPortalCapabilities(batchId: string): Record<string, string> {
   }
 }
 
+function portalCapabilitiesMissing(capabilities: Record<string, string>) {
+  return ['food_bank', 'driver', 'charity', 'compost'].some((scope) => !capabilities[scope])
+}
+
 function PortalLinks({
   showQr, batchId, canRecover, recovering, recoveryError, onRecover,
 }: {
@@ -236,7 +240,7 @@ function PortalLinks({
             : <span aria-label={`${label} link available after chef confirmation`}>Link after confirmation</span>}
         </div>
       )})}
-      {['food_bank', 'driver', 'charity', 'compost'].some((scope) => !capabilities[scope]) && (
+      {portalCapabilitiesMissing(capabilities) && (
         <>
           <p className="portal-links-pending" role="status">
             {canRecover
@@ -1157,7 +1161,11 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
   const [recoveryError, setRecoveryError] = useState('')
   const [adminToken, setAdminToken] = useState(getDemoAdminToken)
   const hasChefConfirmation = job.events.some((event) => event.type === 'CHEF_CONFIRMED' && event.actor === 'chef')
-  const restorePortalLinks = async () => {
+  const [autoRecovering, setAutoRecovering] = useState(() =>
+    hasChefConfirmation && portalCapabilitiesMissing(readPortalCapabilities(job.batch_id)),
+  )
+  const recoveryAttempted = useRef(false)
+  const restorePortalLinks = useCallback(async () => {
     setRecoveryError('')
     try {
       await command('CHEF_CONFIRMED', 'chef', {
@@ -1169,7 +1177,13 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
     } catch (cause) {
       setRecoveryError(cause instanceof Error ? cause.message : 'Could not restore the portal links.')
     }
-  }
+  }, [command, job.dishes, job.untouched_confirmed, job.handling_history_confirmed, job.estimated_weight_kg])
+  useEffect(() => {
+    if (!autoRecovering || recoveryAttempted.current) return
+    recoveryAttempted.current = true
+    void restorePortalLinks().finally(() => setAutoRecovering(false))
+  }, [autoRecovering, restorePortalLinks])
+
   return (
     <div className="simple-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside aria-label="Demo controls" aria-modal="true" className="simple-drawer compact-drawer" role="dialog">
@@ -1198,7 +1212,7 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
             canRecover={hasChefConfirmation}
             onRecover={() => void restorePortalLinks()}
             recoveryError={recoveryError}
-            recovering={pending}
+            recovering={pending || autoRecovering}
             showQr={showQr}
           />
           <label className="simple-qr-toggle"><input checked={showQr} onChange={(e) => setShowQr(e.target.checked)} type="checkbox" />Show QR codes</label>

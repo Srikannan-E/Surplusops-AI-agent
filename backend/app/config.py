@@ -17,7 +17,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    data_dir: Path = Path("/data")
+    data_dir: Path = BACKEND_DIR / "data"
     database_url: str | None = None
     public_base_url: str | None = None
     simulation_mode: bool = True
@@ -42,7 +42,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_production_admin_token(self) -> "Settings":
-        if self.environment.casefold() == "production":
+        is_production = self.environment.casefold() == "production"
+        if "data_dir" not in self.model_fields_set and is_production:
+            self.data_dir = Path("/data")
+        if is_production:
             if not self.demo_admin_token or len(self.demo_admin_token) < 32:
                 raise ValueError("DEMO_ADMIN_TOKEN must contain at least 32 characters in production.")
             if not self.portal_capability_secret or len(self.portal_capability_secret) < 32:

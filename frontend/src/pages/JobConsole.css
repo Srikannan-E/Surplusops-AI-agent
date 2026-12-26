@@ -6378,6 +6378,527 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   }
 }
 
+/* Responsive layouts for event management, intake, rescue, and partner portals */
+@media (min-width: 768px) and (max-width: 1100px) {
+  .event-hub-main {
+    width: calc(100% - 48px);
+  }
+
+  .event-hub-item {
+    align-items: flex-start;
+  }
+
+  .event-hub-item-actions {
+    flex: 0 0 auto;
+  }
+
+  .simple-main.start-view,
+  .simple-main.done-view {
+    width: calc(100% - 40px);
+  }
+
+  .simple-main.working-view {
+    width: calc(100% - 40px);
+  }
+}
+
+@media (max-width: 767px) {
+  .simple-header {
+    min-height: 56px;
+    padding: 8px 14px;
+  }
+
+  .event-hub-main {
+    width: calc(100% - 28px);
+    padding: 20px 0 max(28px, env(safe-area-inset-bottom));
+  }
+
+  .event-hub-heading,
+  .event-edit-header,
+  .event-hub-actions,
+  .active-rescue-banner {
+    align-items: stretch;
+  }
+
+  .event-hub-heading {
+    gap: 12px;
+  }
+
+  .event-hub-heading h1 {
+    font-size: clamp(26px, 8vw, 32px);
+  }
+
+  .event-hub-heading > .simple-primary {
+    flex: 0 0 auto;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .event-hub-actions {
+    flex-wrap: wrap;
+    margin: 18px 0 12px;
+  }
+
+  .quick-rescue-entry {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .event-count {
+    width: 100%;
+  }
+
+  .active-rescue-banner {
+    flex-direction: column;
+  }
+
+  .active-rescue-banner .simple-primary {
+    width: 100%;
+  }
+
+  .event-hub-item {
+    align-items: stretch;
+    gap: 12px;
+    padding: 13px;
+  }
+
+  .event-hub-item-main {
+    width: 100%;
+  }
+
+  .event-hub-item-main > svg {
+    flex: 0 0 auto;
+  }
+
+  .event-hub-item-main small {
+    align-items: flex-start;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
+
+  .event-hub-item-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: 44px 44px minmax(0, 1fr);
+  }
+
+  .event-hub-item-actions .simple-primary {
+    min-width: 0;
+    padding: 0 8px;
+    white-space: normal;
+  }
+
+  .event-edit-form {
+    gap: 14px;
+    margin-top: 16px;
+    padding: 15px;
+  }
+
+  .event-edit-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .event-location-field {
+    grid-column: auto;
+  }
+
+  .location-capture {
+    width: 100%;
+    justify-self: stretch;
+  }
+
+  .event-menu-tools {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .event-menu-tools button,
+  .event-edit-actions > button {
+    width: 100%;
+  }
+
+  .event-menu-preview > label:not(.event-menu-confirm) {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+
+  .event-menu-preview > label:not(.event-menu-confirm) small {
+    grid-column: 2;
+  }
+
+  .event-edit-actions {
+    padding-top: 12px;
+  }
+
+  .simple-main.start-view,
+  .simple-main.done-view {
+    width: calc(100% - 24px);
+    padding: 14px 0 max(24px, env(safe-area-inset-bottom));
+  }
+
+  .simple-main.start-view .frontline-tools {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .start-view .chef-intake {
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .start-view .chef-intake .simple-intake-title,
+  .start-view .end-of-service-choices,
+  .start-view .leftover-note,
+  .start-view .voice-weight-field,
+  .start-view .voice-action-button,
+  .start-view .chef-intake > .simple-primary {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .start-view .voice-weight-field {
+    margin: 0;
+  }
+
+  .start-view .voice-action-button,
+  .start-view .chef-intake > .simple-primary {
+    width: 100%;
+    justify-self: stretch;
+  }
+
+  .start-view .surplus-weight-field,
+  .start-view .voice-weight-field {
+    max-width: none;
+  }
+
+  .start-view .event-list,
+  .quick-rescue-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .start-view .event-list {
+    gap: 10px;
+  }
+
+  .start-view .manager-event-detail,
+  .start-view .new-event-form,
+  .start-view .menu-upload-panel {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .quick-rescue-form {
+    gap: 13px;
+    padding: 14px;
+  }
+
+  .quick-rescue-fields {
+    gap: 11px;
+  }
+
+  .quick-food-description {
+    grid-column: auto;
+  }
+
+  .quick-rescue-fields button,
+  .quick-rescue-form > .simple-primary {
+    width: 100%;
+    justify-self: stretch;
+  }
+
+  .done-actions {
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .done-actions > * {
+    width: 100%;
+  }
+
+  .simple-console-working {
+    display: block;
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .simple-console-working .simple-header {
+    position: sticky;
+    z-index: 20;
+    top: 0;
+  }
+
+  .simple-main.working-view {
+    display: grid;
+    width: calc(100% - 24px);
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas:
+      "hero"
+      "ladder"
+      "tracking"
+      "ticket"
+      "actions";
+    align-content: start;
+    align-items: stretch;
+    gap: 12px;
+    padding: 12px 0 max(20px, env(safe-area-inset-bottom));
+    overflow: visible;
+  }
+
+  .working-view > .working-hero {
+    grid-area: hero;
+    min-width: 0;
+  }
+
+  .working-view > .process-ladder-panel {
+    grid-area: ladder;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .working-view .process-ladder {
+    display: grid;
+    justify-content: stretch;
+    gap: 2px;
+  }
+
+  .working-view .process-ladder-step {
+    min-height: 38px;
+  }
+
+  .working-view > .external-tracking-panel {
+    grid-area: tracking;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    flex: initial;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .working-view .activity-log-wrapper,
+  .working-view .mobile-activity-grid {
+    display: block;
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .working-view .mobile-activity-grid {
+    display: none;
+  }
+
+  .working-view > .ticket-weather-stack {
+    grid-area: ticket;
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    gap: 10px;
+  }
+
+  .working-view .collection-ticket-card {
+    width: 100%;
+  }
+
+  .working-view .weather-status {
+    width: 100%;
+    min-height: 110px;
+  }
+
+  .working-view > .dashboard-action-row {
+    grid-area: actions;
+    display: grid;
+    width: 100%;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    overflow: visible;
+  }
+
+  .working-view .mobile-action-pill {
+    min-height: 54px;
+  }
+
+  .working-view .agent-action-list {
+    min-width: 0;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .working-view .console-surprise-details[open],
+  .working-view .agent-action-list .simple-alert,
+  .working-view .mobile-weather-badge[open] > span {
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 12px;
+  }
+
+  .simple-backdrop {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .simple-drawer {
+    width: 100%;
+    max-height: 100%;
+    padding: 16px;
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+
+  .simple-tabs {
+    overflow-x: auto;
+  }
+
+  .simple-tabs button {
+    flex: 0 0 auto;
+  }
+
+  .portal-header {
+    min-height: 58px;
+    padding: 8px 12px;
+  }
+
+  .portal-header-badges {
+    align-items: flex-end;
+    flex-direction: column;
+  }
+
+  .portal-header .simulated-tag,
+  .portal-header .clock-badge {
+    min-height: 20px;
+    font-size: 8px;
+  }
+
+  .portal-content {
+    width: calc(100% - 24px);
+    margin: 16px auto 28px;
+  }
+
+  .portal-tab-list {
+    position: sticky;
+    z-index: 10;
+    top: 58px;
+    padding: 8px 12px;
+    background: #f3f6f3;
+  }
+
+  .portal-tab-list button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .offer-card,
+  .driver-card,
+  .portal-state-card {
+    padding: 14px;
+  }
+
+  .safe-window-status {
+    gap: 6px 8px;
+    padding: 10px;
+  }
+
+  .safe-window-clock {
+    font-size: clamp(17px, 6vw, 22px);
+  }
+
+  .offer-data {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .reason-chip {
+    flex: 1 1 130px;
+  }
+
+  .portal-error {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 10px 12px;
+  }
+}
+
+@media (max-width: 380px) {
+  .event-hub-heading {
+    flex-direction: column;
+  }
+
+  .event-hub-heading > .simple-primary {
+    width: 100%;
+  }
+
+  .event-hub-item-actions {
+    grid-template-columns: 40px 40px minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .event-hub-item-actions .simple-primary {
+    font-size: 11px;
+  }
+
+  .offer-data {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .simple-console-working .simple-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 36px 32px;
+    min-height: 76px;
+  }
+
+  .simple-console-working .simple-brand {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  .simple-console-working .simple-header-actions {
+    display: flex;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .simple-console-working .simple-header-actions .ai-health-badge,
+  .simple-console-working .simple-header-actions .simple-reconnect,
+  .simple-console-working .simple-header-actions .simple-speed {
+    display: none;
+  }
+
+  .simple-console-working .simple-header-actions .simple-secondary {
+    display: inline-flex;
+    min-width: 76px;
+    min-height: 38px;
+  }
+
+  .simple-console-working .dual-progress {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+  }
+}
+
 /* Keep changing rescue data inside stable dashboard regions. */
 .dual-progress {
   width: min(440px, 100%);

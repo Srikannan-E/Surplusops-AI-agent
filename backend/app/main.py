@@ -112,7 +112,7 @@ from app.integrations.simulated.adapters import book_reloop_fallback, create_por
 from app.ai.router import ai_router
 
 app = FastAPI(
-    title="SurplusOps Simulation API",
+    title="SafiOps Simulation API",
     version="0.1.0",
     description="Local simulation only. No partner or government APIs are called.",
 )
@@ -3237,7 +3237,7 @@ def _pdf_escape(value: str) -> str:
 
 def _make_audit_pdf(summary: dict[str, Any]) -> bytes:
     lines = [
-        "SurplusOps - Tamper-evident audit package",
+        "SafiOps - Tamper-evident audit package",
         f"Batch: {summary['batch_id']} | Mode: SIMULATED",
         f"Food rescued: {summary['total_weight_kg']} kg (recorded estimate)",
         f"Meals: {summary['estimated_meals']} (estimate; 0.4 kg per meal assumption)",

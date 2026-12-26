@@ -1,5 +1,5 @@
 """
-Seeded recipient data for SurplusOps demo.
+Seeded recipient data for SafiOps demo.
 
 ALL values are flagged 'assumed'. None have been verified with the UAE Food Bank,
 any registered charity, or any compost partner. Do not use for real transfers.

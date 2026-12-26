@@ -1,4 +1,4 @@
-# SurplusOps AI — Hackathon and Demo Context
+# SafiOps — Hackathon and Demo Context
 
 > Read this for the four-week build schedule, judge-console requirements, evidence deliverables, demo, and pitch timing. Technical architecture is in [technical_context.md](./technical_context.md); business and pitch framing is in [business_pitch_context.md](./business_pitch_context.md).
 
@@ -45,7 +45,7 @@ Each adapter card should show service name, status, action/result, timestamp, an
 
 ### Hotel evidence value in the demo
 
-The judge console should show the operational evidence SurplusOps is designed to help a hotel capture: event/batch record, food-waste quantity/status, donation partner log, recipient outcome, fallback reason, monthly summary export, and post-event report. Add a DET traceability panel that maps each output to the exact DET sustainability requirement/section only after verifying the identifier in the source PDF.
+The judge console should show the operational evidence SafiOps is designed to help a hotel capture: event/batch record, food-waste quantity/status, donation partner log, recipient outcome, fallback reason, monthly summary export, and post-event report. Add a DET traceability panel that maps each output to the exact DET sustainability requirement/section only after verifying the identifier in the source PDF.
 
 Label the panel **“Designed to support DET evidence workflows — not a compliance determination or official DET submission.”** Show an export as simulated unless a real authorized integration exists. The pitch must not say hotels buy donations; the commercial hypothesis is that hotels may pay for evidence on demand, faster late-night coordination, and risk visibility.
 

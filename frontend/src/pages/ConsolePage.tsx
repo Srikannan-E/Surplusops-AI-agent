@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import { BrandMark } from '../components/BrandMark'
 import {
   Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle,
   Landmark, HeartHandshake, CloudRain, CalendarClock, Users, ClipboardCheck,
@@ -284,7 +285,7 @@ function ConsoleHeader({ job, reconnecting, onDemo }: { job: DemoJob; reconnecti
   const working = job.status !== 'DRAFT' && job.status !== 'SEALED'
   return (
     <header className={`simple-header${working ? ' simple-header-working' : ''}`}>
-      <a className="simple-brand" href="/" aria-label="SurplusOps home"><span aria-hidden="true" />SurplusOps</a>
+      <a className="simple-brand" href="/" aria-label="SafiOps home"><BrandMark className="simple-brand-logo" />SafiOps</a>
       {working && (
         <div className="dual-progress" aria-label="Rescue progress">
           <Journey job={job} />

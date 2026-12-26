@@ -63,9 +63,14 @@ button:disabled {
 .brand-lockup,
 .portal-brand {
   gap: 10px;
+  color: #0e5937;
   font-size: 15px;
   font-weight: 750;
   letter-spacing: -.02em;
+}
+
+.portal-brand {
+  text-decoration: none;
 }
 
 .brand-lockup small,
@@ -88,6 +93,14 @@ button:disabled {
   color: white;
   font-size: 16px;
   font-weight: 800;
+}
+
+.portal-brand-logo {
+  display: block;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .header-job {
@@ -5266,19 +5279,19 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   align-items: center;
   gap: 8px;
   justify-self: start;
-  color: var(--ink);
+  color: #0e5937;
   font-size: 15px;
   font-weight: 750;
   letter-spacing: -0.02em;
   text-decoration: none;
 }
 
-.simple-brand > span {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #36966e;
-  box-shadow: 0 0 0 3px #e5f3eb;
+.simple-brand-logo {
+  display: block;
+  width: 100px;
+  height: 50px;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .dual-progress {

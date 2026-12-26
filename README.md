@@ -1,8 +1,8 @@
-# SurplusOps AI
+# SafiOps
 
 > Plan it, label it, track it, recover when the plan fails.
 
-SurplusOps is a Dubai-first coordination demo for surplus food from events such as banquets, weddings, and conferences. It provides an event-menu workflow, a chef-facing rescue console, and simulated recipient and collection portals.
+SafiOps is a Dubai-first coordination demo for surplus food from events such as banquets, weddings, and conferences. It provides an event-menu workflow, a chef-facing rescue console, and simulated recipient and collection portals.
 
 > **Local simulation only.** Food Bank, charity, compost, and logistics actions are simulated and do not contact real organizations. The app is not food-safety advice or authorization to transfer food.
 

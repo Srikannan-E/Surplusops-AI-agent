@@ -1,10 +1,10 @@
-# SurplusOps AI — Master Context
+# SafiOps — Master Context
 
 > Portable entry point for coding agents, product assistants, and pitch collaborators. Read the focused guide relevant to your task; avoid loading every document unless needed.
 
 ## Project in brief
 
-**SurplusOps AI** is a Dubai-first, globally extensible food-surplus rescue orchestration agent. It helps commercial kitchens turn eligible surplus into verified community distribution through AI-assisted intake, jurisdiction-specific deterministic safety rules, human confirmation, recipient matching, re-planning, custody tracking, revocation, and a tamper-evident audit package.
+**SafiOps** is a Dubai-first, globally extensible food-surplus rescue orchestration agent. It helps commercial kitchens turn eligible surplus into verified community distribution through AI-assisted intake, jurisdiction-specific deterministic safety rules, human confirmation, recipient matching, re-planning, custody tracking, revocation, and a tamper-evident audit package.
 
 **Tagline:** The autonomous operational middleware turning midnight commercial surplus into verified community food before it spoils.
 

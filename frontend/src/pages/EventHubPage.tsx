@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CalendarDays, Camera, MapPin, Pencil, Plus, Route, Trash2, Upload } from 'lucide-react'
+import { BrandMark } from '../components/BrandMark'
 import { createFoodEvent, deleteFoodEvent, extractEventMenu, getFoodEvents, updateFoodEvent } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { EventMenuItem, FoodEvent } from '../types'
@@ -208,7 +209,7 @@ export function EventHubPage() {
 
   return <div className="simple-console event-hub">
     <header className="simple-header">
-      <a className="simple-brand" href="/">SurplusOps</a>
+      <a aria-label="SafiOps home" className="simple-brand" href="/"><BrandMark className="simple-brand-logo" /></a>
       <span className="event-hub-caption">EVENTS</span>
     </header>
     <main className="event-hub-main">

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { getHealth } from '../lib/api'
+import { BrandMark } from './BrandMark'
 import '../App.css'
 
 const personaItems = [
@@ -67,9 +68,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">S</span>
+          <BrandMark className="brand-mark" />
           <span>
-            SurplusOps
+            SafiOps
             <small>Dubai Rescue Network</small>
           </span>
         </div>

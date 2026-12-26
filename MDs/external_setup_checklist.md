@@ -1,4 +1,4 @@
-# SurplusOps AI — External Setup and Account Checklist
+# SafiOps — External Setup and Account Checklist
 
 > Purpose: identify the external accounts, credentials, permissions, and service decisions needed before implementation. Split into local development/testing and hosted production-demo preparation. This is a setup checklist, not a request to paste secrets into chat or Markdown.
 

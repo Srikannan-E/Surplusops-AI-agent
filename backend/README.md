@@ -1,4 +1,4 @@
-# SurplusOps simulation API
+# SafiOps simulation API
 
 This is a local/demo backend. Partner portals and workflow actions are simulations; they do not call or represent integrations with UAE Food Bank, registered charities, Deliveroo/Collecteroo, Reloop, ne’ma, DET, or Dubai Municipality.
 

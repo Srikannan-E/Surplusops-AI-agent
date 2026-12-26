@@ -20,20 +20,19 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  color: #0e5937;
   font-family: inherit;
-  font-weight: 800;
-  letter-spacing: -0.5px;
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
 }
 
 .brand-mark {
+  display: block;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  color: white;
-  background: var(--green-dark);
-  font-size: 15px;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .brand small {

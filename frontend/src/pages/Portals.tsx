@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { BrandMark } from '../components/BrandMark'
 import { getRecipientDeliveryPin, getRecords, sendPartnerReply, sendSurpriseUpdate } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, PortalRecord } from '../types'
@@ -52,7 +53,7 @@ function pickupLocationText(job: DemoJob) {
 function PortalFrame({ children, error, reconnecting }: { children: ReactNode; error: string; reconnecting: boolean }) {
   const { job, refresh } = useJobSync()
   return <main className="portal-screen">
-    <header className="portal-header"><a className="portal-brand" href="/"><span className="brand-symbol">S</span><span>SurplusOps</span></a><div className="portal-header-badges">{job?.clock_speed === 60 && <span className="clock-badge">Sped up</span>}<span className="simulated-tag">SIMULATED PARTNER</span></div></header>
+    <header className="portal-header"><a aria-label="SafiOps home" className="portal-brand" href="/"><BrandMark className="portal-brand-logo" /><span>SafiOps</span></a><div className="portal-header-badges">{job?.clock_speed === 60 && <span className="clock-badge">Sped up</span>}<span className="simulated-tag">SIMULATED PARTNER</span></div></header>
     {reconnecting && <div className="portal-reconnect" role="status">◌ Reconnecting to live job…</div>}
     {error && <div className="portal-error" role="alert"><span>{error}</span>{!reconnecting && <button className="button button-outline" onClick={() => void refresh()} type="button">Retry</button>}</div>}
     {children}

@@ -1,10 +1,10 @@
-# SurplusOps AI — Business and Pitch Context
+# SafiOps — Business and Pitch Context
 
 > Read this for customer, market, validation, business model, competitive framing, and pitch claims. See [master_context.md](./master_context.md) for navigation, [technical_context.md](./technical_context.md) for architecture, and [hackathon_context.md](./hackathon_context.md) for demo and schedule.
 
 ## Positioning
 
-**One-liner:** SurplusOps is the autonomous operational layer that turns commercial food surplus into verified community meals before the safe window expires.
+**One-liner:** SafiOps is the autonomous operational layer that turns commercial food surplus into verified community meals before the safe window expires.
 
 **What it is:** An AI-assisted hotel operations and evidence layer that links commercial kitchens, eligible recipients, logistics, safe-disposal fallback, and audit records.
 
@@ -43,16 +43,16 @@ Source: [DET Hotel Classification System — Sustainability Requirements Documen
 
 Pitch and product rules:
 
-- Say SurplusOps is **designed to support evidence capture and reporting against relevant DET requirements**; never say the product makes a hotel “DET compliant,” guarantees a stamp, or is DET-approved.
+- Say SafiOps is **designed to support evidence capture and reporting against relevant DET requirements**; never say the product makes a hotel “DET compliant,” guarantees a stamp, or is DET-approved.
 - Build a requirement-to-evidence traceability table. Before citing requirement numbers, verify the exact section/requirement identifier in the PDF and store page/section and access date in `evidence/sources.md`; do not invent requirement IDs.
-- The document reportedly does not prescribe a single food-waste reporting template. Verify the exact text before claiming a template gap; position SurplusOps as a configurable evidence workflow, not an official form.
-- The user-provided claim that 237 hotels received the Dubai Sustainable Tourism Stamp in July 2026 is a sourced ecosystem signal, not proof of SurplusOps demand. Verify the award date and count against [WAM's report](https://www.wam.ae/en/article/c1grpsx-dubai-awards-record-237-hotels-with-dubai) and record its access date.
+- The document reportedly does not prescribe a single food-waste reporting template. Verify the exact text before claiming a template gap; position SafiOps as a configurable evidence workflow, not an official form.
+- The user-provided claim that 237 hotels received the Dubai Sustainable Tourism Stamp in July 2026 is a sourced ecosystem signal, not proof of SafiOps demand. Verify the award date and count against [WAM's report](https://www.wam.ae/en/article/c1grpsx-dubai-awards-record-237-hotels-with-dubai) and record its access date.
 - The user-provided source says stamp assessments involve independent third-party assessors; verify the exact process in the report or DET material before describing it. The stamp and its assessment process may support the importance of documentation, but do not prove that hotels will buy this product.
 - Do not use prior “certified ne’ma/Dubai Municipality ESG metrics,” “30 admin hours saved,” or “AED 1,800 hauling savings” claims without direct evidence. Treat possible time/cost savings as hypotheses and measure them.
 
-Map actual SurplusOps outputs to verified DET clauses in a slide/table:
+Map actual SafiOps outputs to verified DET clauses in a slide/table:
 
-| DET evidence area (paraphrased; verify exact clause) | SurplusOps evidence output | Claim boundary |
+| DET evidence area (paraphrased; verify exact clause) | SafiOps evidence output | Claim boundary |
 |---|---|---|
 | Food-waste plan / reduction targets | Configurable venue goals and diversion records | Supports documentation; does not set or certify the hotel plan |
 | Food-waste measurement and monthly records | Timestamped batch/event records and monthly export | Report totals only from recorded data; label estimates |
@@ -63,7 +63,7 @@ Map actual SurplusOps outputs to verified DET clauses in a slide/table:
 ### Supporting evidence, not proof of willingness to pay
 
 - The user-provided WAM report says 237 hotels received Dubai’s Sustainable Tourism Stamp in July 2026. Verify against the source before presentation.
-- Winnow's subscription model and published cases at Dubai properties such as Grosvenor House and Hilton Dubai Jumeirah show that hospitality properties may buy food-waste tools. This is a **category precedent**, not evidence that they will buy SurplusOps. Verify Winnow pricing/model and specific case details from primary sources before using them.
+- Winnow's subscription model and published cases at Dubai properties such as Grosvenor House and Hilton Dubai Jumeirah show that hospitality properties may buy food-waste tools. This is a **category precedent**, not evidence that they will buy SafiOps. Verify Winnow pricing/model and specific case details from primary sources before using them.
 - Product-specific willingness to pay, time saved, and compliance value remain **unproven** until buyer interviews, pilots, and pricing tests.
 
 ## Single-venue Day-1 utility
@@ -81,7 +81,7 @@ The first-venue value proposition is evidence capture, operational tracking, and
 
 Suggested pitch wording:
 
-> “Hotels already have food-waste and community-support evidence responsibilities. SurplusOps is designed to make that evidence easier to capture while coordinating time-sensitive surplus; the pilot tests whether that standalone workflow is worth paying for.”
+> “Hotels already have food-waste and community-support evidence responsibilities. SafiOps is designed to make that evidence easier to capture while coordinating time-sensitive surplus; the pilot tests whether that standalone workflow is worth paying for.”
 
 Do not claim “profitable on Day 1” without venue-level unit economics.
 
@@ -190,7 +190,7 @@ These are proposed channels, not established partnerships. Track outreach → re
 
 ## UAE marketplace insight: draft, evidence needed
 
-The pitch may compare SurplusOps with **B2C discount surplus marketplaces** neutrally. A Reddit discussion was proposed as qualitative input, but its URL and source details are not present in the project context. Therefore, the following are hypotheses, not established UAE-wide market facts:
+The pitch may compare SafiOps with **B2C discount surplus marketplaces** neutrally. A Reddit discussion was proposed as qualitative input, but its URL and source details are not present in the project context. Therefore, the following are hypotheses, not established UAE-wide market facts:
 
 - Some premium hotels may avoid retail discounting for brand-positioning reasons.
 - Consumers may prefer clear ingredient/allergen/dietary information to unknown boxes.
@@ -218,7 +218,7 @@ Compare operating models, not unsupported “critical limitations”:
 
 | Model | Primary role | Neutral comparison |
 |---|---|---|
-| Food banks/charities | Redistribution and beneficiary services | SurplusOps aims to coordinate operational intake and routing; it does not replace their authority or services |
+| Food banks/charities | Redistribution and beneficiary services | SafiOps aims to coordinate operational intake and routing; it does not replace their authority or services |
 | Waste analytics (e.g., Winnow) | Measure and reduce kitchen waste | Different point in workflow; verify product capabilities before making comparative claims |
 | Compost/organic-waste providers (e.g., Reloop) | Organic waste processing | Potential fallback partner, not an adversary |
 | B2C discount marketplaces | Consumer-facing discounted surplus | Different buyer and transaction model; compare only with sourced, current evidence |

@@ -98,7 +98,7 @@ export function DashboardPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">SurplusOps / Agent command centre</div>
+          <div className="eyebrow">SafiOps / Agent command centre</div>
           <h1>Rescue orchestration</h1>
           <p className="subtitle">The agent proposes and coordinates; deterministic demo policy gates eligibility; authorized people confirm physical facts and custody.</p>
         </div>

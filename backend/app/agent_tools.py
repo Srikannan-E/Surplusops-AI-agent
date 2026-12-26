@@ -468,7 +468,7 @@ def analyze_photo(
 
 
 def _request_json(url: str, timeout: float = 1.5) -> dict[str, Any]:
-    request = urllib.request.Request(url, headers={"User-Agent": "SurplusOpsDemo/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "SafiOpsDemo/1.0"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read())
 

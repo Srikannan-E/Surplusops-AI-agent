@@ -1,6 +1,6 @@
 # Event lifecycle and audit events
 
-SurplusOps uses one persisted active job as the source of truth. Commands are validated by the API, stored as hash-chained events, and published to console and portal clients through SSE with polling fallback. Clients do not own authoritative state.
+SafiOps uses one persisted active job as the source of truth. Commands are validated by the API, stored as hash-chained events, and published to console and portal clients through SSE with polling fallback. Clients do not own authoritative state.
 
 ## Event and intent data
 

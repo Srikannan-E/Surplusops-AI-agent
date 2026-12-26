@@ -1,4 +1,4 @@
-# SurplusOps AI — Technical Context
+# SafiOps — Technical Context
 
 > Read this guide for product architecture, safety, domain modeling, integrations, and engineering constraints. The short project overview and links are in [master_context.md](./master_context.md).
 
@@ -6,7 +6,7 @@ Before provisioning accounts or external services, use the [external setup check
 
 ## Product and architecture
 
-SurplusOps is a global, policy-aware and vendor-neutral food-rescue orchestration agent. Dubai is the first implementation, not the boundary of the core system.
+SafiOps is a global, policy-aware and vendor-neutral food-rescue orchestration agent. Dubai is the first implementation, not the boundary of the core system.
 
 **Required orchestration framework:** LangGraph. Use a typed graph/state machine for intake, policy evaluation, recipient offers, re-planning, revocation, human approval interrupts, and audit events. Keep food-safety eligibility and state-transition rules deterministic; LangGraph organizes execution but does not make an LLM the safety authority.
 
@@ -72,7 +72,7 @@ Use closed menus, schema validation, confidence thresholds, human confirmation, 
 
 ### LangGraph orchestration and model portability
 
-- Define a versioned, typed `SurplusOpsState` containing batch ID, state, policy-pack/version, evidence references, recipient attempts, authorization expiry, and audit/event references. Avoid placing raw secrets or unnecessary personal data in graph state/checkpoints.
+- Define a versioned, typed `SafiOpsState` containing batch ID, state, policy-pack/version, evidence references, recipient attempts, authorization expiry, and audit/event references. Avoid placing raw secrets or unnecessary personal data in graph state/checkpoints.
 - Represent steps as explicit graph nodes with typed inputs/outputs. Use conditional edges for eligibility, decline/timeout, re-plan, revoke, fallback, and escalation.
 - Use LangGraph checkpointing for workflow recovery and human-in-the-loop interrupt/resume. Persist a stable thread/run identifier and apply access controls and retention to checkpoint storage.
 - Keep external side effects (recipient offers, dispatch, revoke, report submission) in dedicated adapter/service nodes with idempotency keys. Do not retry side effects blindly; reconcile provider status before retrying.
@@ -122,7 +122,7 @@ Allergen, halal, and dietary values must come from a venue-approved menu or anot
 
 Suggested statuses:
 
-- `VENUE_DECLARED`: supplied by the venue; not independently certified by SurplusOps.
+- `VENUE_DECLARED`: supplied by the venue; not independently certified by SafiOps.
 - `VERIFIED_BY_VENUE`: confirmed by an authorized venue role; record who and when.
 - `UNKNOWN`: no reliable metadata is available.
 

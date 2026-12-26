@@ -1,10 +1,39 @@
 import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, HotelRecordData, JobCommandType, PortalRecord, RescueResult, ServiceId, SimulationEvent } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL
-  ?? `${window.location.protocol}//${window.location.hostname}:8000`
+  ?? (import.meta.env.DEV ? `${window.location.protocol}//${window.location.hostname}:8000` : '')
+
+export function getPublicBaseUrl(): string {
+  const runtimeConfig = (window as Window & {
+    __SURPLUSOPS_CONFIG__?: { publicBaseUrl?: string | null }
+  }).__SURPLUSOPS_CONFIG__
+  return runtimeConfig?.publicBaseUrl || import.meta.env.VITE_PUBLIC_BASE_URL || window.location.origin
+}
 
 export const portalCapabilityStorageKey = (batchId: string) => `surplusops.portal-capabilities.${batchId}`
 export const portalCapabilitiesUpdatedEvent = 'surplusops:portal-capabilities-updated'
+const demoAdminTokenStorageKey = 'surplusops.demo-admin-token'
+
+export function isDemoAdminTokenRequired(): boolean {
+  return (window as Window & {
+    __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean }
+  }).__SURPLUSOPS_CONFIG__?.demoAdminTokenRequired === true
+}
+
+function demoAdminHeaders(): Record<string, string> {
+  const token = window.sessionStorage.getItem(demoAdminTokenStorageKey)
+  return token ? { 'X-Demo-Admin-Token': token } : {}
+}
+
+export function saveDemoAdminToken(token: string): void {
+  const normalized = token.trim()
+  if (normalized) window.sessionStorage.setItem(demoAdminTokenStorageKey, normalized)
+  else window.sessionStorage.removeItem(demoAdminTokenStorageKey)
+}
+
+export function getDemoAdminToken(): string {
+  return window.sessionStorage.getItem(demoAdminTokenStorageKey) ?? ''
+}
 
 export function getLinkedJobId(search = window.location.search): string | null {
   const batchId = new URLSearchParams(search).get('job')?.trim()
@@ -170,7 +199,11 @@ export function sendJobCommand(
       : actor === 'recipient' ? window.location.pathname.includes('charity') ? 'charity' : 'food_bank'
         : actor === 'organiser' ? 'organiser'
           : null
-  const headers = scope ? portalAuthorizationHeaders(batchId, scope) : {}
+  const adminCommand = ['JOB_RESET', 'DEMO_CLOCK_CHANGED', 'SCENARIO_SELECTED'].includes(type)
+  const headers = {
+    ...(scope ? portalAuthorizationHeaders(batchId, scope) : {}),
+    ...(adminCommand ? demoAdminHeaders() : {}),
+  }
   return request<DemoJob & { portal_capabilities?: Record<string, string> }>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
     method: 'POST',
     body: JSON.stringify({ type, actor, payload, idempotency_key: crypto.randomUUID() }),

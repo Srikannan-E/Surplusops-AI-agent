@@ -1,11 +1,14 @@
 import unittest
 import urllib.error
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 from app.ai.agent_loop import allowed_actions, run_agent_loop
 from app.ai.base import AIResult
 from app.ai.gemini import GeminiProvider
 from app.ai.router import AIRouter
+from app.domain import storage
 
 
 class AgentLoopTests(unittest.TestCase):
@@ -71,8 +74,11 @@ class AIRouterTests(unittest.TestCase):
             calls["count"] += 1
             return AIResult({"items": ["Vegetable biryani"]}, "gemini", "test-model", 4)
 
-        first = router._call("chat", {"prompt": "same"}, caller, "DEMO-CACHE")
-        second = router._call("chat", {"prompt": "same"}, caller, "DEMO-CACHE")
+        with TemporaryDirectory() as directory, patch.object(
+            storage, "DB_PATH", Path(directory) / "cache.sqlite3"
+        ):
+            first = router._call("chat", {"prompt": "same"}, caller, "DEMO-CACHE")
+            second = router._call("chat", {"prompt": "same"}, caller, "DEMO-CACHE")
         self.assertEqual(first.content, second.content)
         self.assertEqual(first.content, {"items": ["Vegetable biryani"]})
 

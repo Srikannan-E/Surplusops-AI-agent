@@ -10,8 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
-DB_PATH = Path(os.getenv("SURPLUSOPS_DB_PATH", DATA_DIR / "surplusops.sqlite3"))
+from app.config import settings
+
+DATA_DIR = settings.data_dir
+DB_PATH = Path(os.getenv("SURPLUSOPS_DB_PATH", settings.sqlite_path))
 _lock = threading.Lock()
 
 
@@ -193,6 +195,15 @@ def initialize_storage() -> None:
             "CREATE INDEX IF NOT EXISTS idx_events_batch_id ON simulation_events(batch_id, id)"
         )
         _backfill_event_hashes(connection)
+
+
+def check_storage_ready() -> bool:
+    required_tables = {"app_settings", "demo_jobs", "simulation_events"}
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+        return required_tables.issubset({row["name"] for row in rows})
 
 
 GENESIS_HASH = "0" * 64

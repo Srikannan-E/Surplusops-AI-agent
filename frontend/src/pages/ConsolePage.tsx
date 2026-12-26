@@ -9,7 +9,8 @@ import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
   getApiBase, getFoodEvents, getJob, getAIHealth, getHotelRecord,
-  buildPortalShareHref, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey, sendSurpriseUpdate, selectFoodEvent,
+  buildPortalShareHref, getDemoAdminToken, getPublicBaseUrl, isDemoAdminTokenRequired,
+  portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey, saveDemoAdminToken, sendSurpriseUpdate, selectFoodEvent,
 } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, EventAnalysis, EventMenuItem, FoodEvent, HotelRecordData, JobEvent } from '../types'
@@ -223,14 +224,15 @@ function PortalLinks({
     <div className="simple-portal-links" aria-label="Shareable partner portal links">
       {links.map(([label, path, capability]) => {
         const href = capability ? buildPortalShareHref(path, batchId, capability) : path
+        const publicHref = capability ? `${getPublicBaseUrl()}${href}` : href
         return (
         <div className="simple-portal-link" key={path}>
           {showQr && (capability
-            ? <QRCodeSVG aria-label={`${label} portal QR code`} value={`${window.location.origin}${href}`} size={72} />
+            ? <QRCodeSVG aria-label={`${label} portal QR code`} value={publicHref} size={72} />
             : <span className="portal-qr-pending">QR after confirmation</span>)}
           <span>{label}</span>
           {capability
-            ? <a href={href} target="_blank" rel="noreferrer">Open ↗</a>
+            ? <a href={publicHref} target="_blank" rel="noreferrer">Open ↗</a>
             : <span aria-label={`${label} link available after chef confirmation`}>Link after confirmation</span>}
         </div>
       )})}
@@ -255,7 +257,7 @@ function PortalLinks({
 }
 
 function HallContextLink({ event }: { event: FoodEvent }) {
-  const url = `${window.location.origin}/?hall=${encodeURIComponent(event.id)}`
+  const url = `${getPublicBaseUrl()}/?hall=${encodeURIComponent(event.id)}`
   return (
     <div className="hall-context-link">
       <QRCodeSVG aria-label={`${event.name} hall QR code`} value={url} size={72} />
@@ -1153,6 +1155,7 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
   const [showQr, setShowQr] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
   const [recoveryError, setRecoveryError] = useState('')
+  const [adminToken, setAdminToken] = useState(getDemoAdminToken)
   const hasChefConfirmation = job.events.some((event) => event.type === 'CHEF_CONFIRMED' && event.actor === 'chef')
   const restorePortalLinks = async () => {
     setRecoveryError('')
@@ -1174,6 +1177,20 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
           <h2>Demo controls</h2>
           <button aria-label="Close demo controls" className="simple-close" onClick={onClose} type="button">×</button>
         </div>
+        {isDemoAdminTokenRequired() && (
+          <label className="demo-admin-token-field">Demo admin token
+            <input
+              autoComplete="off"
+              onChange={(event) => {
+                setAdminToken(event.target.value)
+                saveDemoAdminToken(event.target.value)
+              }}
+              type="password"
+              value={adminToken}
+            />
+            <small>Required for public demo controls. Stored only in this browser tab.</small>
+          </label>
+        )}
         <section className="simple-control-section simple-other-screens">
           <h3>Other screens · Share links &amp; QR</h3>
           <PortalLinks

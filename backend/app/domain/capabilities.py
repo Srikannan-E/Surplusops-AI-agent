@@ -9,6 +9,7 @@ import secrets
 import time
 from typing import Any
 
+from app.config import settings
 from app.domain.storage import get_or_create_setting
 
 PORTAL_SCOPES = frozenset({"organiser", "food_bank", "driver", "charity", "compost"})
@@ -16,6 +17,8 @@ CAPABILITY_TTL_SECONDS = 180 * 24 * 60 * 60
 
 
 def _secret() -> bytes:
+    if settings.portal_capability_secret:
+        return settings.portal_capability_secret.encode("utf-8")
     value = get_or_create_setting("portal_capability_secret", secrets.token_urlsafe(48))
     return value.encode("utf-8")
 

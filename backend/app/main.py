@@ -5,6 +5,7 @@ import binascii
 import hashlib
 import json
 import re
+import sqlite3
 import textwrap
 import threading
 import uuid
@@ -14,6 +15,7 @@ import secrets
 import zipfile
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
@@ -26,7 +28,8 @@ except ImportError:
 from fastapi import FastAPI, Header, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from app.config import settings
 from app.domain.models import (
     CharityRequest,
     CollecterooRequest,
@@ -74,6 +77,7 @@ from app.domain.storage import (
     get_recipient_stats,
     get_venue_stats,
     record_job_memory,
+    check_storage_ready,
 )
 from app.domain.capabilities import create_portal_capabilities, verify_portal_capability
 from app.domain.record import RecordData, build_record
@@ -113,11 +117,14 @@ app = FastAPI(
     description="Local simulation only. No partner or government APIs are called.",
 )
 _job_command_lock = threading.RLock()
+STATIC_DIR = settings.static_dir
+if not STATIC_DIR.is_dir():
+    STATIC_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_origin_regex=(
+    allow_origins=settings.allowed_origin_list,
+    allow_origin_regex=None if settings.environment.casefold() == "production" else (
         r"^http://(?:localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
         r"|192\.168\.\d{1,3}\.\d{1,3}"
         r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):5173$"
@@ -126,6 +133,27 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*", "Authorization"],
 )
+
+
+def _require_demo_admin_token(token: str | None) -> None:
+    expected = settings.demo_admin_token
+    if expected and (token is None or not secrets.compare_digest(token, expected)):
+        raise HTTPException(status_code=401, detail="A valid demo admin token is required.")
+
+
+@app.middleware("http")
+async def protect_demo_admin_routes(request: Request, call_next):
+    path = request.url.path
+    admin_route = path == "/api/demo" or path.startswith("/api/demo/")
+    partner_event_route = path.startswith("/api/demo/events/")
+    if admin_route and not partner_event_route and settings.demo_admin_token:
+        supplied = request.headers.get("x-demo-admin-token")
+        if not secrets.compare_digest(supplied or "", settings.demo_admin_token):
+            return JSONResponse(
+                {"detail": "A valid demo admin token is required."},
+                status_code=401,
+            )
+    return await call_next(request)
 
 SERVICE_MODELS = {
     "reloop": ReloopRequest,
@@ -231,6 +259,24 @@ async def shutdown() -> None:
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "mode": "SIMULATED"}
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def readyz(response: Response) -> dict[str, Any]:
+    try:
+        database_ready = check_storage_ready()
+    except sqlite3.Error:
+        database_ready = False
+    checks = {"database": database_ready, "adapters": bool(SERVICE_MODELS and SERVICE_DETAILS)}
+    ready = all(checks.values())
+    if not ready:
+        response.status_code = 503
+    return {"status": "ready" if ready else "not_ready", "checks": checks}
 
 
 @app.get("/api/ai/health")
@@ -1413,7 +1459,10 @@ def post_job_command(
     batch_id: str,
     command: JobCommand,
     authorization: str | None = Header(default=None),
+    x_demo_admin_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    if command.type in {"JOB_RESET", "DEMO_CLOCK_CHANGED", "SCENARIO_SELECTED"}:
+        _require_demo_admin_token(x_demo_admin_token)
     with _job_command_lock:
         previous = get_command_result(command.idempotency_key)
         if previous is not None:
@@ -2809,12 +2858,18 @@ async def stream_demo_job(batch_id: str, request: Request) -> StreamingResponse:
         else:
             last_event_id = initial_events[-1]["seq"] if initial_events else 0
             yield f"id: {last_event_id}\ndata: {json.dumps({'snapshot': initial})}\n\n"
+        last_heartbeat = asyncio.get_running_loop().time()
         while not await request.is_disconnected():
             await asyncio.sleep(1)
             update_info = await asyncio.to_thread(get_job_update_info, batch_id)
             if update_info == last_update_info:
+                now = asyncio.get_running_loop().time()
+                if now - last_heartbeat >= 20:
+                    yield ": heartbeat\n\n"
+                    last_heartbeat = now
                 continue
             last_update_info = update_info
+            last_heartbeat = asyncio.get_running_loop().time()
             snapshot, new_active = await asyncio.to_thread(read_stream_snapshot)
             if snapshot is None:
                 break
@@ -3323,3 +3378,45 @@ def get_job_allocations_endpoint(batch_id: str) -> list[dict[str, Any]]:
     if job is None:
         raise HTTPException(status_code=404, detail="Demo job not found.")
     return list_job_allocations(batch_id)
+
+
+@app.api_route(
+    "/api/{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    include_in_schema=False,
+)
+def missing_api_route(path: str) -> None:
+    raise HTTPException(status_code=404, detail="Not Found")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def serve_frontend(path: str = "") -> Response:
+    if path == "api" or path.startswith(("api/", "docs", "redoc", "openapi.json")):
+        raise HTTPException(status_code=404, detail="Not Found")
+    static_root = STATIC_DIR.resolve()
+    requested = (static_root / path).resolve() if path else static_root / "index.html"
+    if not requested.is_relative_to(static_root):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    if requested.is_file():
+        if requested.name == "index.html":
+            html = requested.read_text(encoding="utf-8")
+            public_base_url = json.dumps(settings.public_base_url).replace("<", "\\u003c")
+            admin_token_required = json.dumps(bool(settings.demo_admin_token))
+            config_script = (
+                "<script>window.__SURPLUSOPS_CONFIG__="
+                f"{{publicBaseUrl:{public_base_url},demoAdminTokenRequired:{admin_token_required}}};"
+                "</script>"
+            )
+            html = html.replace("</head>", f"{config_script}</head>", 1)
+            return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+        cache_control = (
+            "public, max-age=31536000, immutable"
+            if re.search(r"-[A-Za-z0-9_-]{8,}\.", requested.name)
+            else "no-cache"
+        )
+        return FileResponse(requested, headers={"Cache-Control": cache_control})
+
+    if requested.suffix or not (static_root / "index.html").is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return serve_frontend("")

@@ -13,6 +13,7 @@ from app.ai.router import ai_router
 from app.ai.judgement import PartnerReply, SurpriseUpdate
 from app.graph.workflow import run_rescue
 from app.main import _record_tool_call, _remaining_seconds, _safe_window_context, _save_scheduler_snapshot, _seed_demo_event, app
+import app.main as main_app
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
@@ -38,6 +39,61 @@ class RescueWorkflowTests(unittest.TestCase):
             connection.execute("DELETE FROM demo_jobs")
             connection.execute("DELETE FROM demo_commands")
         self.client = TestClient(app)
+
+    def test_deployment_health_and_readiness_endpoints(self):
+        self.assertEqual(self.client.get("/healthz").json(), {"status": "ok"})
+        response = self.client.get("/readyz")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "status": "ready",
+            "checks": {"database": True, "adapters": True},
+        })
+
+    def test_readiness_returns_service_unavailable_when_database_is_not_ready(self):
+        with patch.object(main_app, "check_storage_ready", return_value=False):
+            response = self.client.get("/readyz")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["status"], "not_ready")
+
+    def test_public_demo_admin_controls_require_configured_token(self):
+        job = self.client.get("/api/jobs/active").json()
+        command = {
+            "type": "DEMO_CLOCK_CHANGED",
+            "actor": "organiser",
+            "payload": {"speed": 1},
+            "idempotency_key": "admin-clock-test",
+        }
+        with patch.object(main_app.settings, "demo_admin_token", "test-admin-token"):
+            denied = self.client.post(f"/api/jobs/{job['batch_id']}/commands", json=command)
+            self.assertEqual(denied.status_code, 401)
+            allowed = self.client.post(
+                f"/api/jobs/{job['batch_id']}/commands",
+                json=command,
+                headers={"X-Demo-Admin-Token": "test-admin-token"},
+            )
+            self.assertEqual(allowed.status_code, 200)
+            self.assertEqual(
+                self.client.get("/api/demo/requests").status_code,
+                401,
+            )
+
+    def test_spa_fallback_and_hashed_asset_cache_headers(self):
+        with tempfile.TemporaryDirectory() as static_dir:
+            root = Path(static_dir)
+            (root / "index.html").write_text("<html><head></head><body>app</body></html>", encoding="utf-8")
+            (root / "assets").mkdir()
+            (root / "assets" / "app-abcdefgh.js").write_text("bundle", encoding="utf-8")
+            with (
+                patch.object(main_app, "STATIC_DIR", root),
+                patch.object(main_app.settings, "public_base_url", "https://surplus.example"),
+            ):
+                page = self.client.get("/portal/food-bank")
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(page.headers["cache-control"], "no-cache")
+                self.assertIn("https://surplus.example", page.text)
+                asset = self.client.get("/assets/app-abcdefgh.js")
+                self.assertEqual(asset.headers["cache-control"], "public, max-age=31536000, immutable")
+                self.assertEqual(self.client.get("/api/not-a-route").status_code, 404)
 
     def test_scheduler_snapshot_reanchors_real_time_clock(self):
         job = self.client.get("/api/jobs/active").json()

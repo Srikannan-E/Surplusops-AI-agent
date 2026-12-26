@@ -6,6 +6,17 @@ SurplusOps is a Dubai-first coordination demo for surplus food from events such 
 
 > **Local simulation only.** Food Bank, charity, compost, and logistics actions are simulated and do not contact real organizations. The app is not food-safety advice or authorization to transfer food.
 
+## Production-readiness status
+
+| Area | Status |
+|---|---|
+| Single-service Docker/Railway deploy, same-origin SPA, health/readiness endpoints | Implemented; see [docs/DEPLOY.md](./docs/DEPLOY.md) |
+| Persistent single-instance SQLite demo and current SSE/polling synchronization | Implemented; one replica only |
+| Signed job/role-scoped partner links, simulated adapters, safety gates and deterministic fallback | Implemented for the demo |
+| PostgreSQL/Alembic, tenant isolation, region packs, live partner adapters | Not implemented |
+| Distributed worker leases, Redis event bus, multi-instance scale | Not implemented |
+| Per-IP rate limiting, production identity/roles, upload quotas and operational metrics | Not implemented; security review required before public production use |
+
 ## What is implemented
 
 - **Event setup:** create and edit event menus; upload menu documents or images to draft menu items for review; confirm dietary details; set a pickup location and optionally capture device coordinates.
@@ -99,6 +110,13 @@ Copy `backend/.env.example` to `backend/.env` to configure optional AI providers
 
 | Variable | Purpose |
 |---|---|
+| `DATA_DIR` | Persistent data directory; Railway should mount a volume at `/data` |
+| `DATABASE_URL` | SQLite URL for current implementation, e.g. `sqlite:////data/surplusops.sqlite3`; PostgreSQL is not supported yet |
+| `PUBLIC_BASE_URL` | Public origin used by generated QR codes and share links |
+| `ENVIRONMENT` | Set to `production` to require production secrets at startup |
+| `ALLOWED_ORIGINS` | Comma-separated CORS origin allowlist |
+| `DEMO_ADMIN_TOKEN` | Required (minimum 32 characters) in production for reset, story selection, clock controls, and `/api/demo/*` admin routes |
+| `PORTAL_CAPABILITY_SECRET` | Required (minimum 32 characters) in production to sign partner portal capabilities |
 | `AI_PROVIDER_ORDER` | Provider order; defaults to `nvidia,gemini,fallback` |
 | `AI_CACHE_ENABLED` | Enables/disables the AI response cache |
 | `AI_CALLS_PER_JOB_MAX` | Maximum model calls per job before deterministic fallback |
@@ -172,4 +190,4 @@ evidence/                  # research and assumptions
 - Browser speech recognition depends on browser support and may require HTTPS when accessed from other devices. Typed input remains available.
 - The optional AI providers may require trial or paid credentials and can be rate-limited or unavailable.
 
-See [docs/events.md](./docs/events.md) for the event lifecycle. Research and unverified assumptions are recorded under `evidence/`.
+See [docs/DEPLOY.md](./docs/DEPLOY.md) for Railway deployment, backup/restore, and key rotation; see [docs/events.md](./docs/events.md) for the event lifecycle. Research and unverified assumptions are recorded under `evidence/`.

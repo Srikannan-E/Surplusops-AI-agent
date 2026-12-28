@@ -267,7 +267,15 @@ describe('ConsolePage three-state presentation', () => {
 
   it('creates a menu-free event with contact and pickup details', async () => {
     apiMocks.getFoodEvents.mockResolvedValue([])
-    apiMocks.createFoodEvent.mockImplementation(async (event) => event)
+    apiMocks.createFoodEvent.mockImplementation(async (event) => ({
+      ...event,
+      food_bank_notice: {
+        id: 'notice-new',
+        status: 'SIMULATED_EVENT_NOTICE_SENT',
+        created_at: new Date().toISOString(),
+        simulated: true,
+      },
+    }))
     mockGeolocation()
     render(<MemoryRouter><EventHubPage /></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Create event' }))
@@ -285,7 +293,8 @@ describe('ConsolePage three-state presentation', () => {
       pickup_location: 'Service entrance',
       menu_items: [],
     })))
-    expect((await screen.findByRole('status')).textContent).toMatch(/simulated Food Bank notice/)
+    expect(await screen.findByText(/simulated Food Bank notice/)).toBeTruthy()
+    expect(await screen.findByText('Food Bank notified · simulated')).toBeTruthy()
   })
 
   it('shows event-card notices and their food and contact details in the Food Bank inbox', async () => {

@@ -15,8 +15,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app/backend
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
 COPY backend/app ./app
 COPY --from=frontend-build /workspace/frontend/dist /app/static
 RUN mkdir -p /data
+ENV RECORD_FONT_PATH=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
 EXPOSE 8000
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --timeout-graceful-shutdown 30"]

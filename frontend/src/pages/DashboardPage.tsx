@@ -5,12 +5,6 @@ import { getEvents, revokeRescue } from '../lib/api'
 import { saveDemoSession, useDemoSession } from '../lib/demoSession'
 import type { SimulationEvent } from '../types'
 
-function remainingMinutes(startedAt: string, originalMinutes: number) {
-  if (!startedAt) return originalMinutes
-  const elapsed = Math.max(0, Date.now() - new Date(startedAt).getTime()) / 60000
-  return Math.max(0, Math.ceil(originalMinutes - elapsed))
-}
-
 function statusForStep(
   kind: 'policy' | 'recipient' | 'dispatch' | 'handover',
   events: SimulationEvent[],
@@ -63,11 +57,24 @@ export function DashboardPage() {
     }
   }, [session.batch_id])
 
-  const secondsElapsed = session.intake_confirmed_at
-    ? Math.max(0, Math.floor((now - new Date(session.intake_confirmed_at).getTime()) / 1000))
+  const stoppedEvent = events.find((event) =>
+    [
+      'HANDOVER_CONFIRMED',
+      'RESCUE_REVOKED',
+      'SAFE_DISPOSAL_FALLBACK',
+      'AUDIT_SEALED',
+      'RESCUE_PLAN_COMPLETE',
+      'RESCUE_PLAN_CANCELLED',
+    ].includes(event.event_type),
+  )
+  const timerStopped = Boolean(stoppedEvent)
+  const timerOrigin = session.intake_confirmed_at ? new Date(session.intake_confirmed_at).getTime() : 0
+  const timerEnd = stoppedEvent ? new Date(stoppedEvent.created_at).getTime() : now
+  const secondsElapsed = timerOrigin
+    ? Math.max(0, Math.floor((timerEnd - timerOrigin) / 1000))
     : 0
   const secondsLeft = Math.max(0, session.remaining_safe_minutes * 60 - secondsElapsed)
-  const minutesLeft = remainingMinutes(session.intake_confirmed_at, session.remaining_safe_minutes)
+  const minutesLeft = Math.ceil(secondsLeft / 60)
   const countdown = `${String(Math.floor(secondsLeft / 3600)).padStart(2, '0')}:${String(Math.floor((secondsLeft % 3600) / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`
   const handoverLocked = events.some((event) => event.event_type === 'HANDOVER_CONFIRMED')
   const rescueRevoked = events.some((event) => event.event_type === 'RESCUE_REVOKED')
@@ -112,7 +119,7 @@ export function DashboardPage() {
 
       <div className="command-summary">
         <section className="panel countdown-panel">
-          <div className="eyebrow">Remaining demo-safe window</div>
+          <div className="eyebrow">{timerStopped ? 'Rescue window · stopped' : 'Remaining demo-safe window'}</div>
           <div className={`countdown-large${minutesLeft <= 30 ? ' warning' : ''}`} aria-live="polite">{countdown}</div>
           <p className="panel-description">Timer is illustrative and based on the entered demo window; not a legal food-safety determination.</p>
           <span className="small-mono">BATCH {session.batch_id}</span>

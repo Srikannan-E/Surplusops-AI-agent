@@ -253,6 +253,12 @@ export type FoodEvent = {
   contact: string
   status: 'planned' | 'active' | 'completed'
   menu_items: EventMenuItem[]
+  food_bank_notice?: {
+    id: string
+    status: 'SIMULATED_EVENT_NOTICE_SENT'
+    created_at: string
+    simulated: true
+  }
 }
 
 export type EventAnalysis = {

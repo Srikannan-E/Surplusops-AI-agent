@@ -260,7 +260,7 @@ export function EventHubPage() {
           <span className="event-count">{events.length} saved event{events.length === 1 ? '' : 's'}</span>
         </div>
         {events.length ? <div className="event-hub-list">{events.map((event) => <article className="event-hub-item" key={event.id}>
-          <div className="event-hub-item-main"><CalendarDays size={18} /><div><h2>{event.name}</h2><p>{event.type} · {event.venue}</p><small>{new Date(event.start).toLocaleString()} · {event.menu_items.length ? `${event.menu_items.length} menu items` : 'No menu'}</small><small><MapPin size={13} />{event.pickup_location || event.venue} · {event.contact}</small></div></div>
+          <div className="event-hub-item-main"><CalendarDays size={18} /><div><h2>{event.name}</h2><p>{event.type} · {event.venue}</p><small>{new Date(event.start).toLocaleString()} · {event.menu_items.length ? `${event.menu_items.length} menu items` : 'No menu'}</small><small><MapPin size={13} />{event.pickup_location || event.venue} · {event.contact}</small>{event.food_bank_notice?.status === 'SIMULATED_EVENT_NOTICE_SENT' && <small className="event-notice-status" role="status">Food Bank notified · simulated</small>}</div></div>
           <div className="event-hub-item-actions">
             <button aria-label={`Edit ${event.name}`} className="icon-action" onClick={() => beginEdit(event)} title="Edit event" type="button"><Pencil size={16} /></button>
             <button aria-label={`Delete ${event.name}`} className="icon-action danger-action" disabled={busy} onClick={() => void remove(event)} title="Delete event" type="button"><Trash2 size={16} /></button>

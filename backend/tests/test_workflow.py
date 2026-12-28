@@ -15,7 +15,7 @@ from app.agent_tools import PolicyBlocked, execute_tool, parse_menu, policy_gate
 from app.ai.router import ai_router
 from app.ai.judgement import PartnerReply, SurpriseUpdate
 from app.graph.workflow import run_rescue
-from app.main import _record_tool_call, _remaining_seconds, _safe_window_context, _save_scheduler_snapshot, _seed_demo_event, app
+from app.main import _append_job_event, _record_tool_call, _remaining_seconds, _safe_window_context, _save_scheduler_snapshot, _seed_demo_event, app
 import app.main as main_app
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
@@ -121,6 +121,22 @@ class RescueWorkflowTests(unittest.TestCase):
             snapshot["remaining_safe_seconds"] - _remaining_seconds(persisted),
             1,
         )
+
+    def test_terminal_event_freezes_safe_window_clock(self):
+        job = self.client.get("/api/jobs/active").json()
+        job.update({
+            "status": "SEALED",
+            "remaining_safe_seconds": 300,
+            "clock_speed": 2,
+            "clock_anchor": (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat(),
+        })
+
+        _append_job_event(job, "AUDIT_SEALED", "system", False, {"hash_chain_verified": True})
+
+        frozen_remaining = _remaining_seconds(job)
+        self.assertEqual(job["clock_stopped_at"], job["clock_anchor"])
+        self.assertLessEqual(frozen_remaining, 280)
+        self.assertEqual(_remaining_seconds(job), frozen_remaining)
 
     def test_partner_replies_and_surprise_updates_are_logged_with_allowed_actions(self):
         job = self.client.get("/api/jobs/active").json()
@@ -477,6 +493,9 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_event_catalog_photo_analysis_and_agent_tool_trace(self):
         _seed_demo_event()
+        seeded_event = storage.get_food_event("event-demo-banquet")
+        seeded_event["start"] = datetime.now(timezone.utc).isoformat()
+        storage.save_food_event("event-demo-banquet", seeded_event)
         events = self.client.get("/api/events")
         self.assertEqual(events.status_code, 200)
         event = next(item for item in events.json() if item["id"] == "event-demo-banquet")
@@ -707,6 +726,9 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_event_countdown_waits_for_confirmed_end_of_service_surplus(self):
         _seed_demo_event()
+        seeded_event = storage.get_food_event("event-demo-banquet")
+        seeded_event["start"] = datetime.now(timezone.utc).isoformat()
+        storage.save_food_event("event-demo-banquet", seeded_event)
         event = next(item for item in self.client.get("/api/events").json() if item["id"] == "event-demo-banquet")
         selected = self.client.post(f"/api/events/{event['id']}/select").json()
         batch_id = selected["batch_id"]
@@ -972,6 +994,13 @@ class RescueWorkflowTests(unittest.TestCase):
         created = self.client.post("/api/events", json=payload)
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["id"], payload["id"])
+        self.assertEqual(created.json()["food_bank_notice"]["status"], "SIMULATED_EVENT_NOTICE_SENT")
+        self.assertTrue(created.json()["food_bank_notice"]["simulated"])
+        saved = self.client.get("/api/events").json()
+        self.assertEqual(
+            next(event for event in saved if event["id"] == payload["id"])["food_bank_notice"]["status"],
+            "SIMULATED_EVENT_NOTICE_SENT",
+        )
         notices = self.client.get("/api/services/uae-food-bank/requests").json()
         notice = next(record for record in notices if record["payload"].get("event_id") == payload["id"])
         self.assertEqual(notice["status"], "SIMULATED_EVENT_NOTICE_SENT")

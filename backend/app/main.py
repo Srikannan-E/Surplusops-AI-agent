@@ -85,6 +85,7 @@ from app.domain.storage import (
 from app.domain.capabilities import create_portal_capabilities, verify_portal_capability
 from app.domain.record import RecordData, build_record
 from app.domain.record_pdf import render_pdf
+from app.domain.safety_window import calculate_safe_window
 from app.domain.recipients import RECIPIENTS, get_recipient, eligible_recipients
 from app.agent_tools import (
     PolicyBlocked,
@@ -476,13 +477,19 @@ def create_food_event(event: FoodEvent) -> dict[str, Any]:
     if get_food_event(event.id) is not None:
         raise HTTPException(status_code=409, detail="An event with this id already exists.")
     result = event.model_dump()
+    notice = _record_food_bank_event_notice(result)
+    result["food_bank_notice"] = {
+        "id": notice["id"],
+        "status": notice["status"],
+        "created_at": notice["created_at"],
+        "simulated": True,
+    }
     save_food_event(event.id, result)
-    _record_food_bank_event_notice(result)
     return result
 
 
-def _record_food_bank_event_notice(event: dict[str, Any]) -> None:
-    create_record(
+def _record_food_bank_event_notice(event: dict[str, Any]) -> dict[str, Any]:
+    return create_record(
         "uae-food-bank",
         {
             "request_type": "event_notice",
@@ -513,9 +520,12 @@ def update_food_event(event_id: str, event: FoodEvent) -> dict[str, Any]:
         if get_food_event(event_id) is None:
             raise HTTPException(status_code=404, detail="Event not found.")
         active = get_active_job()
+        existing = get_food_event(event_id)
         if active and active.get("event_id") == event_id and active.get("status") != "DRAFT":
             raise HTTPException(status_code=409, detail="This event is attached to an active rescue and cannot be edited.")
         result = event.model_dump()
+        if existing and existing.get("food_bank_notice"):
+            result["food_bank_notice"] = existing["food_bank_notice"]
         save_food_event(event_id, result)
         if active and active.get("event_id") == event_id:
             active.update({
@@ -787,6 +797,8 @@ def _new_job_snapshot() -> dict[str, Any]:
         "remaining_safe_seconds": 3600,
         "clock_speed": 1,
         "clock_anchor": now.isoformat(),
+        "clock_stopped_at": None,
+        "rescue_started_at": None,
         "current_tier": 0,
         "rungs": {
             "1": {"label": "People first", "state": "idle", "attempts": []},
@@ -912,6 +924,9 @@ def _notify_rescue_plan_cancelled(
 
 
 def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
+    job.setdefault("remaining_safe_seconds", 3600)
+    job.setdefault("clock_speed", 1)
+    job.setdefault("clock_anchor", datetime.now(timezone.utc).isoformat())
     job.setdefault("event_id", "")
     job.setdefault("photos", [])
     job.setdefault("observations", [])
@@ -938,6 +953,17 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
     job.setdefault("external_tracking", [])
     job.setdefault("estimated_pickup_at", None)
     job.setdefault("plan_cancellation_notified", False)
+    job.setdefault("clock_stopped_at", None)
+    job.setdefault("rescue_started_at", None)
+    if (
+        not job["clock_stopped_at"]
+        and (job.get("status") in {"SEALED", "COMPOST_REQUESTED", "HUMAN_TAKEOVER"} or job.get("cancelled"))
+    ):
+        stopped_at = datetime.now(timezone.utc).isoformat()
+        job["remaining_safe_seconds"] = _remaining_seconds(job)
+        job["clock_anchor"] = stopped_at
+        job["clock_stopped_at"] = stopped_at
+        save_job(job["batch_id"], job)
     return job
 
 
@@ -1038,6 +1064,16 @@ def _append_job_event(
         _event_summary(event_type, payload),
         {"actor": actor, "simulated": simulated, "payload": payload},
     )
+    if event_type in {"AUDIT_SEALED", "COMPOST_REQUESTED", "HUMAN_TAKEOVER"}:
+        anchor = _parse_utc_datetime(job["clock_anchor"])
+        stopped_at = _parse_utc_datetime(event["created_at"])
+        elapsed = max(0, (stopped_at - anchor).total_seconds())
+        job["remaining_safe_seconds"] = max(
+            0,
+            int(job["remaining_safe_seconds"] - elapsed * max(1, job.get("clock_speed", 1))),
+        )
+        job["clock_anchor"] = stopped_at.isoformat()
+        job["clock_stopped_at"] = stopped_at.isoformat()
     return _event_envelope(event, len(list_events(job["batch_id"])))
 
 
@@ -1193,11 +1229,18 @@ def _event_envelope(event: dict[str, Any], seq: int) -> dict[str, Any]:
 
 
 def _remaining_seconds(job: dict[str, Any]) -> int:
+    if job.get("clock_stopped_at"):
+        return max(0, int(job["remaining_safe_seconds"]))
     if job["status"] == "DRAFT":
         return int(job["remaining_safe_seconds"])
-    anchor = datetime.fromisoformat(job["clock_anchor"])
+    anchor = _parse_utc_datetime(job["clock_anchor"])
     elapsed = (datetime.now(timezone.utc) - anchor).total_seconds()
     return max(0, int(job["remaining_safe_seconds"] - elapsed * job["clock_speed"]))
+
+
+def _parse_utc_datetime(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
 def _checkpoint_job_clock(job: dict[str, Any]) -> None:
@@ -1327,6 +1370,29 @@ def _record_tool_call(
         return None
 
 
+def _initialize_safe_window(
+    job: dict[str, Any],
+    event: dict[str, Any] | None,
+    weather: dict[str, Any] | None,
+) -> None:
+    rescue_started_at = str(job.get("rescue_started_at") or datetime.now(timezone.utc).isoformat())
+    policy = calculate_safe_window(
+        event_started_at=str(event.get("start")) if event and event.get("start") else None,
+        rescue_started_at=rescue_started_at,
+        weather=weather,
+    )
+    job["remaining_safe_seconds"] = policy["remaining_seconds"]
+    job["clock_anchor"] = rescue_started_at
+    job["clock_stopped_at"] = None
+    _record_tool_call(
+        job,
+        "compute_safe_window",
+        {"minutes": policy["remaining_minutes"], "policy": policy["policy"]},
+        "Apply the conservative demo window using event start, rescue start, and live ambient weather. Weather may shorten but never extend the window.",
+    )
+    _append_job_event(job, "WINDOW_COMPUTED", "agent", False, policy)
+
+
 def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
     menu_names = [item["name"] for item in event.get("menu_items", [])]
     event_latitude = event.get("location_latitude")
@@ -1341,12 +1407,21 @@ def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
         ("build_event_card", {"event_id": event["id"]}, "Load the selected event and its saved menu."),
         ("analyze_leftover_photo", {"menu_names": menu_names, "photo_name": (job.get("photos") or [{}])[-1].get("name", "")}, "Use the photo analysis constrained to this event menu."),
         ("compare_to_menu", {"menu_names": menu_names, "detected_names": detected_names}, "Reject detections outside the closed-set event menu."),
-        ("get_weather", weather_location, "Fetch live ambient context only when the saved event has coordinates; it cannot change the safety window."),
-        ("compute_safe_window", {"minutes": 60, "policy": "demo-policy-v1"}, "Use fixed policy inputs for the countdown."),
-        ("rank_recipients", {"recipient_names": ["Kitchens and charities", "Food Bank", "Compost"]}, "Rank allowed destinations for the current event."),
-        ("estimate_eta", {"origin": [55.2708, 25.2048], "destination": [55.31, 25.22]}, "Estimate the route with straight-line fallback."),
     ]
     for name, inputs, rationale in plan:
+        _record_tool_call(job, name, inputs, rationale)
+
+    weather = _record_tool_call(
+        job,
+        "get_weather",
+        weather_location,
+        "Fetch live ambient context. Hot weather may shorten the conservative demo window; weather never extends it.",
+    )
+    _initialize_safe_window(job, event, weather)
+    for name, inputs, rationale in [
+        ("rank_recipients", {"recipient_names": ["Kitchens and charities", "Food Bank", "Compost"]}, "Rank allowed destinations for the current event."),
+        ("estimate_eta", {"origin": [55.2708, 25.2048], "destination": [55.31, 25.22]}, "Estimate the route with straight-line fallback."),
+    ]:
         _record_tool_call(job, name, inputs, rationale)
 
     offer_inputs = {
@@ -1860,8 +1935,8 @@ def post_job_command(
                 job["approved_items"] = list(dishes) if untouched else []
             job["untouched_confirmed"] = untouched
             job["handling_history_confirmed"] = handling_history_confirmed
-            job["remaining_safe_seconds"] = 3600
-            job["clock_anchor"] = datetime.now(timezone.utc).isoformat()
+            job["rescue_started_at"] = datetime.now(timezone.utc).isoformat()
+            job["clock_stopped_at"] = None
             confirmation = IntakeConfirmation(
                 photo_name=payload.get("photo_name") or "demo-photo",
                 selected_dishes=dishes,
@@ -1949,12 +2024,26 @@ def post_job_command(
                         "Update the non-binding or ad hoc request with the confirmed surplus.",
                     )
                     job["food_bank_request_record_id"] = updated_record["id"]
-            _append_job_event(job, "WINDOW_COMPUTED", "agent", False, {"remaining_seconds": _remaining_seconds(job)})
             if job.get("event_id"):
                 event = get_food_event(job["event_id"])
                 if event is None:
                     raise HTTPException(status_code=409, detail="The selected event no longer exists.")
                 _run_intake_tool_loop(job, event)
+            else:
+                coordinates = job.get("pickup_location_coordinates") or {}
+                weather_location = (
+                    {"latitude": coordinates["latitude"], "longitude": coordinates["longitude"]}
+                    if isinstance(coordinates.get("latitude"), (int, float))
+                    and isinstance(coordinates.get("longitude"), (int, float))
+                    else {}
+                )
+                weather = _record_tool_call(
+                    job,
+                    "get_weather",
+                    weather_location,
+                    "Fetch live ambient context. Hot weather may shorten the conservative demo window; weather never extends it.",
+                )
+                _initialize_safe_window(job, None, weather)
             _checkpoint_job_clock(job)
             recipient_history = get_recipient_stats()
             venue_key = str(job.get("venue_name", "")).strip().casefold()

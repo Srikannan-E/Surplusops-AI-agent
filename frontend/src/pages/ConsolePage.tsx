@@ -80,11 +80,14 @@ function timerPaint(remainingSeconds: number) {
 
 function useLiveRemainingSeconds(job: DemoJob) {
   const [tick, setTick] = useState(0)
+  const stopped = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) || job.cancelled
   useEffect(() => {
+    if (stopped) return
     const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
     return () => window.clearInterval(timer)
-  }, [job.batch_id])
+  }, [job.batch_id, stopped])
   void tick
+  if (stopped) return job.remaining_safe_seconds
   const serverMs = Date.parse(job.server_time)
   const elapsedSeconds = Number.isFinite(serverMs) ? Math.max(0, (Date.now() - serverMs) / 1000) : 0
   const speed = job.clock_speed > 0 ? job.clock_speed : 1
@@ -1216,7 +1219,7 @@ function AgentDecisionTrace({ event }: { event: JobEvent }) {
   </article>
 }
 
-function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
+function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: () => void; adminMessage: string }) {
   const { command, pending } = useJobSync()
   const [showQr, setShowQr] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -1227,6 +1230,15 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
     hasChefConfirmation && portalCapabilitiesMissing(readPortalCapabilities(job.batch_id)),
   )
   const recoveryAttempted = useRef(false)
+  const resetJob = async () => {
+    setRecoveryError('')
+    try {
+      await command('JOB_RESET', 'organiser')
+      onClose()
+    } catch (cause) {
+      setRecoveryError(cause instanceof Error ? cause.message : 'Could not reset the demo job.')
+    }
+  }
   const restorePortalLinks = useCallback(async () => {
     setRecoveryError('')
     try {
@@ -1267,6 +1279,8 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
             <small>Required for public demo controls. Stored only in this browser tab.</small>
           </label>
         )}
+        {adminMessage && <p className="simple-error" role="status">{adminMessage}</p>}
+        {adminMessage && <button className="simple-primary" disabled={pending} onClick={() => void resetJob()} type="button">Reset shared demo</button>}
         <section className="simple-control-section simple-other-screens">
           <h3>Other screens · Share links &amp; QR</h3>
           <PortalLinks
@@ -1297,7 +1311,8 @@ function DemoControls({ job, onClose }: { job: DemoJob; onClose: () => void }) {
         </section>
         <div className="simple-reset-menu">
           <button aria-expanded={menuOpen} className="simple-secondary" onClick={() => setMenuOpen((o) => !o)} type="button">…</button>
-          {menuOpen && <button className="simple-story" disabled={pending} onClick={() => { if (window.confirm('Reset job?')) { void command('JOB_RESET', 'organiser'); onClose() } }} type="button">Reset job</button>}
+          {menuOpen && <button className="simple-story" disabled={pending} onClick={() => { if (window.confirm('Reset job?')) void resetJob() }} type="button">Reset job</button>}
+          {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
         </div>
       </aside>
     </div>
@@ -1692,15 +1707,32 @@ export function ConsolePage() {
 function ConsoleReady({ job, reconnecting, error }: { job: DemoJob; reconnecting: boolean; error: string }) {
   const { command } = useJobSync()
   const [demoOpen, setDemoOpen] = useState(false)
+  const [adminMessage, setAdminMessage] = useState('')
   const state = getConsoleState(job)
+  const startAnother = async () => {
+    if (!window.confirm('Start a new rescue job?')) return
+    if (isDemoAdminTokenRequired() && !getDemoAdminToken()) {
+      setAdminMessage('Starting another rescue resets the shared demo. An organizer must enter the admin token below, then choose Reset job.')
+      setDemoOpen(true)
+      return
+    }
+    try {
+      await command('JOB_RESET', 'organiser')
+      setDemoOpen(false)
+      setAdminMessage('')
+    } catch (cause) {
+      setAdminMessage(cause instanceof Error ? cause.message : 'Could not reset the demo job.')
+      setDemoOpen(true)
+    }
+  }
   return (
     <div className={`simple-console${state === 'working' ? ' simple-console-working' : ''}`}>
       <ConsoleHeader job={job} reconnecting={reconnecting} onDemo={() => setDemoOpen(true)} />
       {error && <p className="simple-global-error" role="status">{error}</p>}
       {state === 'start' ? <StartView job={job} />
-        : state === 'done' ? <DoneView job={job} onStartAnother={() => { if (window.confirm('Start a new rescue job?')) void command('JOB_RESET', 'organiser') }} />
+        : state === 'done' ? <DoneView job={job} onStartAnother={() => void startAnother()} />
           : <WorkingView job={job} />}
-      {demoOpen && <DemoControls job={job} onClose={() => setDemoOpen(false)} />}
+      {demoOpen && <DemoControls adminMessage={adminMessage} job={job} onClose={() => { setDemoOpen(false); setAdminMessage('') }} />}
     </div>
   )
 }

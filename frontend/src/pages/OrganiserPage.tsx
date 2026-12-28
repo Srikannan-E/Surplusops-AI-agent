@@ -13,7 +13,7 @@ export function OrganiserPage() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!running) return
+    if (!running || takenOver) return
     const timer = window.setInterval(() => {
       setSeconds((value) => {
         if (value <= 1) {
@@ -25,7 +25,7 @@ export function OrganiserPage() {
       })
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [running])
+  }, [running, takenOver])
 
   function startTimer() {
     setRunning(true)

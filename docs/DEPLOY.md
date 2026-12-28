@@ -33,6 +33,8 @@ Generate the two secrets independently with a password manager or a cryptographi
 
 Menu photos need a configured vision-capable AI provider: set `GEMINI_API_KEY`, or set `NVIDIA_API_KEY`, `NVIDIA_CHAT_MODEL`, and `NVIDIA_VISION_MODEL`. Text-based PDFs, DOCX, CSV, and text menus can use deterministic extraction without AI. Scanned PDFs have no selectable text and are not OCR'd; upload a clear menu image with a vision provider configured, or use a searchable PDF/CSV/text menu. If extraction returns no dishes, the upload screen displays the provider fallback detail and a suggested next step.
 
+The rescue countdown is a deterministic demo estimate, not an AI decision or food-safety certification. It starts with an assumed 60-minute maximum, subtracts elapsed time since the event start (or rescue start for quick rescue), and can only shorten for warm/hot live ambient weather (>25°C: 45 minutes; >32°C: 30 minutes). Weather never extends the window. These thresholds are illustrative assumptions and require food-safety review before any real-world use.
+
 ### Photo and voice intake behavior
 
 - Event-based photo intake compresses images in the browser to JPEG (max 1280 px edge, quality 0.8) before sending them to the backend. The backend needs a configured vision provider for real image analysis. Without one, the app clearly labels its closed-set proposals as demo fallback, and the chef must still review dishes and confirm untouched-food and handling-history checks.
@@ -42,6 +44,8 @@ Menu photos need a configured vision-capable AI provider: set `GEMINI_API_KEY`, 
 - On the same computer, `http://localhost` is treated as a secure context by modern browsers. A phone opening the computer over a plain LAN address such as `http://192.168...` is not a secure context, so voice dictation and geolocation may be blocked. Use the deployed HTTPS site or an HTTPS development tunnel for phone testing. Desktop browsers can select image files; supported phones can open the camera from the photo controls.
 
 The public-demo safety banner is always shown. The configured admin token gates demo reset, story selection, clock changes, and `/api/demo/*` admin routes. Enter the token in Demo controls in each browser tab. Partner QR capabilities remain separate, scoped, signed links. Changing `PORTAL_CAPABILITY_SECRET` invalidates previously shared links; restore/reissue links for active rescues and redistribute them.
+
+Starting a new rescue after a completed one resets the single shared demo job and therefore requires the demo admin token. Keep that token with the organizer; mentors and judges can use the current demo without it, but should not reset the shared job themselves.
 
 ## 3. Check the deployment
 

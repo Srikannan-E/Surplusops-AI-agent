@@ -266,6 +266,20 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByText('No saved events yet')).toBeTruthy()
   })
 
+  it('keeps an active rescue resumable without exposing its event details on Events', async () => {
+    setJob(makeJob({
+      status: 'OFFERING',
+      event_name: 'Private parallel judge event',
+      events: [makeEvent('JOB_CREATED', 'A new demo rescue job was created.')],
+    }))
+    render(<MemoryRouter><EventHubPage /></MemoryRouter>)
+
+    expect(await screen.findByText('A rescue is in progress in this browser session')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Resume rescue' })).toBeTruthy()
+    expect(screen.queryByText(/Private parallel judge event/)).toBeNull()
+    expect(screen.queryByText(/offering/)).toBeNull()
+  })
+
   it('creates a menu-free event with contact and pickup details', async () => {
     apiMocks.getFoodEvents.mockResolvedValue([])
     apiMocks.createFoodEvent.mockImplementation(async (event) => ({
@@ -775,6 +789,25 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByRole('heading', { name: /No surplus remained/ })).toBeTruthy()
     expect(screen.getByText(/The Food Bank was notified/)).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Download record' })).toBeNull()
+  })
+
+  it('explains that an already-closed event safety window routes directly to compost', () => {
+    const referenceTime = '2026-12-28T15:00:00+00:00'
+    setJob(makeJob({
+      status: 'COMPOST_REQUESTED',
+      event_id: demoEvent.id,
+      remaining_safe_seconds: 0,
+      events: [{
+        ...makeEvent('WINDOW_COMPUTED', 'The safety window was already closed.'),
+        payload: { remaining_seconds: 0, reference_time: referenceTime, event_start_time: referenceTime },
+      }],
+    }))
+    render(<ConsolePage />)
+
+    const expectedTime = new Date(referenceTime).toLocaleString()
+    const notice = screen.getByRole('note')
+    expect(notice.textContent).toContain(`The event start time recorded by the agent was ${expectedTime}.`)
+    expect(notice.textContent).toContain('only compost collection can proceed')
   })
 
   it('opens the driver portal without a static code and requires per-job handover codes', async () => {

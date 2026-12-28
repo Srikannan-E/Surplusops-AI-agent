@@ -228,7 +228,7 @@ export function EventHubPage() {
       </div>
       {error && <p className="simple-error" role="alert">{error}</p>}
       {notice && <p className="result-banner" role="status">{notice}</p>}
-      {rescueInProgress && <div className="active-rescue-banner"><span><strong>Your rescue is in progress</strong><small>{job?.event_name} · {job?.status.replaceAll('_', ' ').toLowerCase()}. New starts create a separate rescue for this browser.</small></span><button className="simple-primary" onClick={() => navigate(`/intake?job=${encodeURIComponent(job?.batch_id ?? '')}`)} type="button">Resume rescue</button></div>}
+      {rescueInProgress && <div className="active-rescue-banner"><span><strong>A rescue is in progress in this browser session</strong><small>Resume it here, or start a separate rescue. Other devices use their own isolated sessions.</small></span><button className="simple-primary" onClick={() => navigate(`/intake?job=${encodeURIComponent(job?.batch_id ?? '')}`)} type="button">Resume rescue</button></div>}
       {showForm ? <form className="event-edit-form" onSubmit={(event) => void saveEvent(event)}>
         <div className="event-edit-header"><h2>{editing ? 'Edit event' : 'New event'}</h2><button className="simple-secondary" onClick={() => setShowForm(false)} type="button">Cancel</button></div>
         <div className="event-edit-grid">

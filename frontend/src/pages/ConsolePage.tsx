@@ -1384,6 +1384,18 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
 
   const compostRequested = job.status === 'COMPOST_REQUESTED'
   const handoverReady = ['ACCEPTED', 'PICKED_UP'].includes(job.status)
+  const safetyWindowEvent = [...job.events].reverse().find((event) => event.type === 'WINDOW_COMPUTED')
+  const safetyWindowReference = safetyWindowEvent?.payload.event_start_time ?? safetyWindowEvent?.payload.reference_time
+  const safetyWindowReferenceDate = typeof safetyWindowReference === 'string'
+    ? new Date(safetyWindowReference)
+    : null
+  const safetyWindowClosedAtIntake = compostRequested
+    && Boolean(job.event_id)
+    && Number(safetyWindowEvent?.payload.remaining_seconds) === 0
+    && Boolean(safetyWindowReferenceDate && Number.isFinite(safetyWindowReferenceDate.getTime()))
+  const safetyWindowReferenceLabel = safetyWindowClosedAtIntake
+    ? safetyWindowReferenceDate?.toLocaleString()
+    : ''
   const compostRequestCount = job.events.filter((event) => event.type === 'COMPOST_REQUESTED').length
   const pickupAcceptCount = job.events.filter((event) => event.type === 'OFFER_ACCEPTED' || event.type === 'OFFER_PARTIALLY_ACCEPTED').length
 
@@ -1486,9 +1498,14 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
             : name.replace(/\s*\(simulated\)/gi, '')
 
   return (
-    <main className="simple-main working-view">
+    <main className={`simple-main working-view${safetyWindowClosedAtIntake ? ' has-expired-window' : ''}`}>
       {/* Row 1: Hero Banner */}
       <section className="working-hero">
+        {safetyWindowClosedAtIntake && (
+          <p className="expired-window-notice" role="note">
+            The event start time recorded by the agent was {safetyWindowReferenceLabel}. Its safe food window was already closed, so donation is no longer available and only compost collection can proceed.
+          </p>
+        )}
         <div
           className={`countdown-ring timer-${timer.level}${remaining <= 900 ? ' urgent' : ''}`}
           data-timer={timer.level}

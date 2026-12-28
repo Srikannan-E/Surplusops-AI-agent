@@ -1521,6 +1521,7 @@ def _initialize_safe_window(
         rescue_started_at=rescue_started_at,
         weather=weather,
     )
+    policy["event_start_time"] = event.get("start") if event else None
     job["remaining_safe_seconds"] = policy["remaining_seconds"]
     job["clock_anchor"] = rescue_started_at
     job["clock_stopped_at"] = None

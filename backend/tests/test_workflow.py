@@ -930,8 +930,50 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertTrue(done.json()["slot_released"])
         self.assertEqual(done.json()["donation_intent"]["status"], "cancelled_no_surplus")
         self.assertTrue(any(event["type"] == "HEADS_UP_CANCELLED" for event in done.json()["events"]))
+        self.assertTrue(any(
+            event["type"] == "FOOD_BANK_NO_SURPLUS_ACKNOWLEDGED"
+            and event["payload"]["simulated"] is True
+            for event in done.json()["events"]
+        ))
         self.assertTrue(any(event["type"] == "AUDIT_SEALED" for event in done.json()["events"]))
         self.assertTrue(done.json()["audit"]["hash_chain_verified"])
+
+    def test_description_intake_matches_saved_menu_without_photo_observations(self):
+        _seed_demo_event()
+        event = storage.get_food_event("event-demo-banquet")
+        event["start"] = datetime.now(timezone.utc).isoformat()
+        event["end"] = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+        storage.save_food_event(event["id"], event)
+        selected = self.client.post(f"/api/events/{event['id']}/select").json()
+        batch_id = selected["batch_id"]
+        outcome = self.job_command(
+            batch_id,
+            "description-intake-outcome",
+            "END_OF_SERVICE_CONFIRMED",
+            "chef",
+            {"outcome": "some_left"},
+        )
+        self.assertEqual(outcome.status_code, 200)
+
+        confirmed = self.job_command(
+            batch_id,
+            "description-intake-confirmation",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Vegetable biryani"],
+                "photo_name": "voice-description",
+                "intake_method": "description",
+                "voice_note": "Three trays of rice remain in the back of house.",
+                "untouched_confirmed": True,
+                "handling_history_confirmed": True,
+                "estimated_weight_kg": 8,
+            },
+        )
+
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()["status"], "OFFERING")
+        self.assertEqual(confirmed.json()["food_summary"], "Three trays of rice remain in the back of house.")
 
     def test_event_countdown_waits_for_confirmed_end_of_service_surplus(self):
         _seed_demo_event()

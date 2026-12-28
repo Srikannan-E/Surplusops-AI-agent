@@ -369,6 +369,9 @@ function StartView({ job }: { job: DemoJob }) {
   const [looksRight, setLooksRight] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState('')
   const [voiceNote, setVoiceNote] = useState('')
+  const [voiceSelectedDishes, setVoiceSelectedDishes] = useState<string[]>([])
+  const [voiceUntouched, setVoiceUntouched] = useState(false)
+  const [voiceHandlingKnown, setVoiceHandlingKnown] = useState(false)
   const [listening, setListening] = useState(false)
   const [managerMode, setManagerMode] = useState(false)
   const [showNewEvent, setShowNewEvent] = useState(false)
@@ -732,13 +735,17 @@ function StartView({ job }: { job: DemoJob }) {
     if (!description) { setFormError('Add a description or voice note first.'); return }
     const confirmedWeight = Number(surplusWeightKg)
     if (!Number.isFinite(confirmedWeight) || confirmedWeight <= 0) { setFormError('Enter a valid weight.'); return }
-    const voiceDishes = selectedEvent.menu_items.map((i) => i.name).filter((n) => description.toLocaleLowerCase().includes(n.toLocaleLowerCase()))
-    if (!voiceDishes.length) { setFormError('Name at least one dish from the saved event menu.'); return }
+    const matchedDishes = selectedEvent.menu_items
+      .map((item) => item.name)
+      .filter((name) => description.toLocaleLowerCase().includes(name.toLocaleLowerCase()))
+    const voiceDishes = [...new Set([...voiceSelectedDishes, ...matchedDishes])]
+    if (!voiceDishes.length) { setFormError('Select at least one saved-menu dish that matches your description.'); return }
     try {
       if (job.event_id && job.end_of_service_outcome !== 'some_left') await command('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'some_left' })
       await command('CHEF_CONFIRMED', 'chef', {
-        dishes: voiceDishes, photo_name: 'voice-description', untouched_confirmed: true,
-        handling_history_confirmed: true, estimated_weight_kg: confirmedWeight, voice_note: description,
+        dishes: voiceDishes, photo_name: 'voice-description', intake_method: 'description',
+        untouched_confirmed: voiceUntouched, handling_history_confirmed: voiceHandlingKnown,
+        estimated_weight_kg: confirmedWeight, voice_note: description,
       })
     } catch (cause) {
       setFormError(cause instanceof Error ? cause.message : 'Could not start the rescue.')
@@ -902,12 +909,37 @@ function StartView({ job }: { job: DemoJob }) {
             <button className="simple-primary photo-button" disabled={busy} onClick={() => { setPendingEndOutcome('some_left'); photoInput.current?.click() }} type="button"><Camera size={18} />{busy ? 'Checking…' : 'Photo intake'}</button>
             <button className="simple-secondary" disabled={busy} onClick={() => { setPendingEndOutcome('not_sure'); photoInput.current?.click() }} type="button">Not sure — review photos</button>
           </div>
-          <p className="location-status">Use food-only photos. Photos are sent to the configured AI provider for draft suggestions and are not saved by SafiOps.</p>
-          {analysisProgress && <p className="simple-processing-status" role="status"><span className="simple-processing-spinner" />{analysisProgress}</p>}
-          <label className="leftover-note" htmlFor="voice-note">Short description (optional)<textarea id="voice-note" rows={2} value={voiceNote} onChange={(e) => setVoiceNote(e.target.value)} /></label>
-          <label className="surplus-weight-field voice-weight-field">Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(e) => setSurplusWeightKg(e.target.value)} /></label>
-          <button className="simple-secondary voice-action-button" onClick={() => listening ? recognition.current?.stop() : startVoiceNote()} type="button"><Mic size={18} />{listening ? 'Stop listening' : 'Voice description'}</button>
-          <button className="simple-primary" disabled={pending || !voiceNote.trim()} onClick={() => void submitVoiceIntake()} type="button"><Route size={18} />{pending ? 'Starting…' : 'Start rescue'}</button>
+          <div className="voice-intake-panel">
+            <p className="location-status">Use food-only photos. Photos are sent to the configured AI provider for draft suggestions and are not saved by SafiOps.</p>
+            {analysisProgress && <p className="simple-processing-status" role="status"><span className="simple-processing-spinner" />{analysisProgress}</p>}
+            <label className="leftover-note" htmlFor="voice-note">Short description (optional)<textarea id="voice-note" rows={2} value={voiceNote} onChange={(e) => setVoiceNote(e.target.value)} /></label>
+            <div className="voice-safety-checks" aria-label="Food safety confirmations">
+              <label><input checked={voiceUntouched} onChange={(e) => setVoiceUntouched(e.target.checked)} type="checkbox" />Food is untouched and has not been served</label>
+              <label><input checked={voiceHandlingKnown} onChange={(e) => setVoiceHandlingKnown(e.target.checked)} type="checkbox" />Food handling history is known</label>
+            </div>
+            <fieldset className="voice-menu-dishes">
+              <legend>Which saved-menu dishes are left?</legend>
+              {selectedEvent.menu_items.map((item) => (
+                <label key={item.id}>
+                  <input
+                    checked={voiceSelectedDishes.includes(item.name)}
+                    onChange={(e) => setVoiceSelectedDishes((current) => e.target.checked
+                      ? [...current, item.name]
+                      : current.filter((dish) => dish !== item.name))}
+                    type="checkbox"
+                  />
+                  {item.name}
+                </label>
+              ))}
+            </fieldset>
+            <label className="surplus-weight-field voice-weight-field">Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(e) => setSurplusWeightKg(e.target.value)} /></label>
+            <button className={`simple-secondary voice-action-button${listening ? ' is-listening' : ''}`} onClick={() => listening ? recognition.current?.stop() : startVoiceNote()} type="button">
+              {listening ? <span aria-hidden="true" className="voice-wave"><i /><i /><i /><i /><i /></span> : <Mic size={18} />}
+              {listening ? 'Stop listening' : 'Voice description'}
+            </button>
+            {listening && <p className="voice-listening-status" role="status">Listening — speak now</p>}
+            <button className="simple-primary" disabled={pending || !voiceNote.trim()} onClick={() => void submitVoiceIntake()} type="button"><Route size={18} />{pending ? 'Starting…' : 'Start rescue'}</button>
+          </div>
         </>
       )}
       {formError && <p className="simple-error" role="alert">{formError}</p>}
@@ -1745,6 +1777,7 @@ function ConsoleSurpriseUpdatePanel({
 function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () => void }) {
   const outcome = getOutcome(job)
   const delivered = outcome === 'delivered'
+  const noSurplusAcknowledged = job.events.some((event) => event.type === 'FOOD_BANK_NO_SURPLUS_ACKNOWLEDGED')
   return (
     <main className="simple-main done-view">
       <section className="done-card">
@@ -1753,12 +1786,19 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
         <h1>
           {delivered ? `${job.estimated_weight_kg} kg reached people tonight`
             : outcome === 'compost' ? 'Composted. No safe home was found in time. Record saved.'
-              : outcome === 'no_surplus' ? 'No surplus remained. Record saved.'
+              : outcome === 'no_surplus' ? 'No surplus remained.'
                 : 'A person stepped in to handle this rescue.'}
         </h1>
+        {outcome === 'no_surplus' && (
+          <p role="status">
+            {noSurplusAcknowledged
+              ? `The Food Bank was notified that ${job.event_name || 'this event'} had no surplus. The simulated standby slot was released.`
+              : 'No surplus was recorded. Food Bank notification status is unavailable.'}
+          </p>
+        )}
         {delivered && <p className="done-meals">estimate: about {Math.round(job.estimated_weight_kg / 0.4)} meals</p>}
         <div className="done-actions">
-          <a className="simple-secondary" href={`${getApiBase()}/api/jobs/${encodeURIComponent(job.batch_id)}/record.pdf?variant=auto`}>Download record</a>
+          {outcome !== 'no_surplus' && <a className="simple-secondary" href={`${getApiBase()}/api/jobs/${encodeURIComponent(job.batch_id)}/record.pdf?variant=auto`}>Download record</a>}
           <button className="simple-primary" onClick={onStartAnother} type="button">Start another</button>
         </div>
       </section>

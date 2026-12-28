@@ -764,12 +764,17 @@ describe('ConsolePage three-state presentation', () => {
     expect(await screen.findByText('87654321')).toBeTruthy()
   })
 
-  it('shows the no-surplus outcome as a successful closed record', () => {
-    setJob(makeJob({ status: 'SEALED', outcome: 'no_surplus' }))
+  it('shows the no-surplus acknowledgement without sending the chef to a record download', () => {
+    setJob(makeJob({
+      status: 'SEALED',
+      outcome: 'no_surplus',
+      events: [makeEvent('FOOD_BANK_NO_SURPLUS_ACKNOWLEDGED', 'Food Bank notified; slot released.')],
+    }))
     render(<ConsolePage />)
 
     expect(screen.getByRole('heading', { name: /No surplus remained/ })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Download record' })).toBeTruthy()
+    expect(screen.getByText(/The Food Bank was notified/)).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Download record' })).toBeNull()
   })
 
   it('opens the driver portal without a static code and requires per-job handover codes', async () => {
@@ -1011,8 +1016,11 @@ describe('ConsolePage three-state presentation', () => {
     render(<ConsolePage />)
 
     fireEvent.change(await screen.findByLabelText('Short description (optional)'), {
-      target: { value: 'Three trays of vegetable biryani remain in the back of house.' },
+      target: { value: 'Three trays of rice remain in the back of house.' },
     })
+    fireEvent.click(screen.getByLabelText('Vegetable biryani'))
+    fireEvent.click(screen.getByLabelText('Food is untouched and has not been served'))
+    fireEvent.click(screen.getByLabelText('Food handling history is known'))
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' }), {
       target: { value: '18.5' },
     })
@@ -1023,8 +1031,43 @@ describe('ConsolePage three-state presentation', () => {
       dishes: ['Vegetable biryani'],
       estimated_weight_kg: 18.5,
       photo_name: 'voice-description',
-      voice_note: 'Three trays of vegetable biryani remain in the back of house.',
+      intake_method: 'description',
+      untouched_confirmed: true,
+      handling_history_confirmed: true,
+      voice_note: 'Three trays of rice remain in the back of house.',
     })))
+  })
+
+  it('shows a live voice recording indicator while dictating event food details', async () => {
+    type Recognition = {
+      lang: string
+      interimResults: boolean
+      onresult: ((event: { results: { [index: number]: { [index: number]: { transcript: string } }; length: number } }) => void) | null
+      onerror: ((event: { error?: string }) => void) | null
+      onend: (() => void) | null
+      start: ReturnType<typeof vi.fn>
+      stop: ReturnType<typeof vi.fn>
+    }
+    const speech: Recognition = {
+      lang: '',
+      interimResults: false,
+      onresult: null,
+      onerror: null,
+      onend: null,
+      start: vi.fn(),
+      stop: vi.fn(),
+    }
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+    Object.defineProperty(window, 'SpeechRecognition', { configurable: true, value: function () { return speech } })
+    setJob(makeJob({ event_id: demoEvent.id }))
+    render(<ConsolePage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice description' }))
+    expect(await screen.findByText('Listening — speak now')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop listening' }).querySelector('.voice-wave')).toBeTruthy()
+
+    act(() => speech.onend?.())
+    expect(screen.queryByText('Listening — speak now')).toBeNull()
   })
 
   it('turns quick-rescue photos into editable drafts without bypassing the safety confirmations', async () => {

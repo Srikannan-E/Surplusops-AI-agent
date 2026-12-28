@@ -9258,3 +9258,128 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     display: inline-block;
   }
 }
+
+.start-view .voice-intake-panel {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-column: 2;
+  grid-row: 2;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.voice-intake-panel > .location-status,
+.voice-intake-panel > .simple-processing-status,
+.voice-intake-panel > .leftover-note,
+.voice-intake-panel > .voice-safety-checks,
+.voice-intake-panel > .voice-menu-dishes,
+.voice-intake-panel > .voice-listening-status {
+  grid-column: 1 / -1;
+}
+
+.voice-safety-checks,
+.voice-menu-dishes {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e4ebe6;
+  border-radius: 9px;
+  background: #fafcfb;
+  font-size: 12px;
+}
+
+.voice-safety-checks label,
+.voice-menu-dishes label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.voice-safety-checks input,
+.voice-menu-dishes input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+}
+
+.voice-menu-dishes legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.voice-intake-panel .voice-weight-field {
+  grid-column: 1;
+  margin: 0;
+}
+
+.voice-intake-panel .voice-action-button {
+  grid-column: 2;
+  align-self: end;
+}
+
+.voice-intake-panel > .simple-primary {
+  grid-column: 1 / -1;
+}
+
+.voice-wave {
+  display: inline-flex;
+  height: 20px;
+  align-items: center;
+  gap: 2px;
+}
+
+.voice-wave i {
+  width: 3px;
+  height: 6px;
+  border-radius: 3px;
+  background: currentColor;
+  animation: voice-wave-pulse 700ms ease-in-out infinite alternate;
+}
+
+.voice-wave i:nth-child(2),
+.voice-wave i:nth-child(4) {
+  animation-delay: 160ms;
+}
+
+.voice-wave i:nth-child(3) {
+  animation-delay: 320ms;
+}
+
+.voice-listening-status {
+  margin: 0;
+  color: #176844;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+@keyframes voice-wave-pulse {
+  from { height: 5px; }
+  to { height: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-wave i {
+    animation: none;
+    height: 10px;
+  }
+}
+
+@media (max-width: 767px) {
+  .start-view .voice-intake-panel {
+    grid-column: 1;
+    grid-row: auto;
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+  }
+
+  .voice-intake-panel .voice-weight-field,
+  .voice-intake-panel .voice-action-button,
+  .voice-intake-panel > .simple-primary {
+    grid-column: 1;
+    width: 100%;
+  }
+}

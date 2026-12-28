@@ -1939,15 +1939,22 @@ def post_job_command(
                     "action": "release_slot",
                     "reason": "no_surplus",
                 }, "SIMULATED_SLOT_RELEASED")
-                job["slot_released"] = True
+                job["slot_released"] = False
                 job["status"] = "SEALED"
                 job["outcome"] = "no_surplus"
-                _record_tool_call(
+                release_result = _record_tool_call(
                     job,
                     "release_slot",
                     {"event_id": job["event_id"]},
-                    "No surplus remained, so the non-binding standby slot was released.",
+                    "Notify the simulated Food Bank that no surplus remains and release the standby slot.",
                 )
+                job["slot_released"] = bool(release_result and release_result.get("released") is True)
+                if job["slot_released"]:
+                    _append_job_event(job, "FOOD_BANK_NO_SURPLUS_ACKNOWLEDGED", "agent", True, {
+                        "event_id": job["event_id"],
+                        "record_id": record["id"],
+                        "simulated": True,
+                    })
                 _record_tool_call(job, "seal_audit_record", {"batch_id": batch_id}, "Seal the no-surplus hotel record.")
                 _record_tool_call(
                     job,
@@ -2024,14 +2031,18 @@ def post_job_command(
                 menu_names = {item["name"] for item in event["menu_items"] if item.get("confirmed") is True}
                 if not set(dishes).issubset(menu_names):
                     raise HTTPException(status_code=422, detail="Only confirmed items from the selected event menu can be included.")
-                if not job.get("observations"):
+                description_intake = (
+                    payload.get("intake_method") == "description"
+                    and bool(str(payload.get("voice_note", "")).strip())
+                )
+                if not job.get("observations") and not description_intake:
                     raise HTTPException(status_code=409, detail="Analyze at least one leftover photo before confirming the rescue.")
                 detected_items = {
                     item["menu_item"]
                     for item in job.get("observations", [])
                     if item.get("detected") is True
                 }
-                if not set(dishes).issubset(detected_items):
+                if not description_intake and not set(dishes).issubset(detected_items):
                     raise HTTPException(status_code=422, detail="A dish must be detected in the leftover photo before it can be included.")
                 job.update({
                     "event_name": event["name"],
@@ -2098,7 +2109,7 @@ def post_job_command(
             job.update(
                 {
                     "dishes": dishes,
-                    "food_summary": str(payload.get("food_description") or ", ".join(dishes)),
+                    "food_summary": str(payload.get("food_description") or payload.get("voice_note") or ", ".join(dishes)),
                     "photo_name": confirmation.photo_name,
                     "estimated_weight_kg": confirmation.estimated_weight_kg,
                     "confirmed_surplus_kg": confirmation.estimated_weight_kg,

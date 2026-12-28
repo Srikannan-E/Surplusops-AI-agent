@@ -100,6 +100,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = typeof body?.detail === 'string'
       ? body.detail
       : 'Request rejected. Check the form fields and try again.'
+    if (response.status === 401 && detail === 'A valid demo admin token is required.') {
+      throw new Error(
+        'Railway rejected the demo admin token. Check the current DEMO_ADMIN_TOKEN in Railway Variables, enter that exact value in Demo controls, and retry. If it was rotated, reload this page after updating it.',
+      )
+    }
     if (response.status === 403 && detail === 'A valid portal link for this job is required.') {
       throw new Error(
         'This portal tab is not linked to the active rescue. Open it using the matching Share link or QR in Demo controls. If the rescue started before portal links were issued, start a new demo rescue.',
@@ -208,7 +213,7 @@ export function getHotelRecord(jobId: string) {
   return request<HotelRecordData>(`/api/jobs/${encodeURIComponent(jobId)}/record.json?variant=auto`, { cache: 'no-store' })
 }
 
-export function sendJobCommand(
+export async function sendJobCommand(
   batchId: string,
   type: JobCommandType,
   actor: string,
@@ -220,6 +225,9 @@ export function sendJobCommand(
         : actor === 'organiser' ? 'organiser'
           : null
   const adminCommand = ['JOB_RESET', 'DEMO_CLOCK_CHANGED', 'SCENARIO_SELECTED'].includes(type)
+  if (adminCommand && isDemoAdminTokenRequired() && !getDemoAdminToken()) {
+    throw new Error('Enter the current Railway DEMO_ADMIN_TOKEN in Demo controls before using this organizer action.')
+  }
   const headers = {
     ...(scope ? portalAuthorizationHeaders(batchId, scope) : {}),
     ...(adminCommand ? demoAdminHeaders() : {}),

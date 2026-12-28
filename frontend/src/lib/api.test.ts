@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildPortalShareHref,
   getLinkedJobId,
+  getDemoAdminToken,
   menuExtractionFailureMessage,
   portalCapabilityStorageKey,
+  saveDemoAdminToken,
   sendJobCommand,
 } from './api'
 
@@ -17,7 +19,51 @@ describe('portal capability headers', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     localStorage.clear()
+    sessionStorage.clear()
+    delete (window as Window & { __SURPLUSOPS_CONFIG__?: unknown }).__SURPLUSOPS_CONFIG__
     window.history.replaceState({}, '', '/')
+  })
+
+  it('sends the entered admin token with reset commands', async () => {
+    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
+      demoAdminTokenRequired: true,
+    }
+    saveDemoAdminToken('current-railway-admin-token')
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await sendJobCommand('DEMO-TEST', 'JOB_RESET', 'organiser')
+
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Demo-Admin-Token'))
+      .toBe('current-railway-admin-token')
+    expect(getDemoAdminToken()).toBe('current-railway-admin-token')
+  })
+
+  it('does not send an admin command when the required token is empty', async () => {
+    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
+      demoAdminTokenRequired: true,
+    }
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(sendJobCommand('DEMO-TEST', 'JOB_RESET', 'organiser'))
+      .rejects.toThrow('Enter the current Railway DEMO_ADMIN_TOKEN')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('explains how to correct a rejected admin token', async () => {
+    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
+      demoAdminTokenRequired: true,
+    }
+    saveDemoAdminToken('stale-token')
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ detail: 'A valid demo admin token is required.' }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(sendJobCommand('DEMO-TEST', 'JOB_RESET', 'organiser'))
+      .rejects.toThrow('Check the current DEMO_ADMIN_TOKEN in Railway Variables')
   })
 
   it('uses the saved compost capability for a previously opened compost tab', async () => {

@@ -1276,11 +1276,20 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
               type="password"
               value={adminToken}
             />
-            <small>Required for public demo controls. Stored only in this browser tab.</small>
+            <small>Paste the current DEMO_ADMIN_TOKEN from Railway → Variables. It is stored only in this browser tab and is never displayed.</small>
           </label>
         )}
         {adminMessage && <p className="simple-error" role="status">{adminMessage}</p>}
-        {adminMessage && <button className="simple-primary" disabled={pending} onClick={() => void resetJob()} type="button">Reset shared demo</button>}
+        {isDemoAdminTokenRequired() && (
+          <button
+            className="simple-primary"
+            disabled={pending || !adminToken.trim()}
+            onClick={() => void resetJob()}
+            type="button"
+          >
+            Reset shared demo
+          </button>
+        )}
         <section className="simple-control-section simple-other-screens">
           <h3>Other screens · Share links &amp; QR</h3>
           <PortalLinks

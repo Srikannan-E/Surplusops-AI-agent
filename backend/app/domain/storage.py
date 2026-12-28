@@ -738,9 +738,38 @@ def get_food_event(event_id: str) -> dict[str, Any] | None:
 
 def delete_food_event(event_id: str) -> bool:
     with _lock, _connect() as connection:
-        active = connection.execute("SELECT snapshot_json FROM demo_jobs WHERE active = 1 LIMIT 1").fetchone()
-        if active and json.loads(active["snapshot_json"]).get("event_id") == event_id:
+        active_jobs = connection.execute(
+            "SELECT batch_id, snapshot_json FROM demo_jobs WHERE active = 1"
+        ).fetchall()
+        snapshots = [(row, json.loads(row["snapshot_json"])) for row in active_jobs]
+        if any(
+            snapshot.get("event_id") == event_id
+            and snapshot.get("status") != "DRAFT"
+            and snapshot.get("status") != "SEALED"
+            and not snapshot.get("cancelled")
+            for _, snapshot in snapshots
+        ):
             return False
+        for row, snapshot in snapshots:
+            if snapshot.get("event_id") != event_id:
+                continue
+            status = snapshot.get("status")
+            if status == "DRAFT":
+                snapshot.update({
+                    "event_id": "",
+                    "event_name": "Event menu",
+                    "venue_name": "Venue details to confirm",
+                    "pickup_location": "Venue details to confirm",
+                    "pickup_location_coordinates": None,
+                    "contact": "",
+                    "dishes": [],
+                    "allergens": [],
+                })
+                connection.execute(
+                    "UPDATE demo_jobs SET snapshot_json = ?, updated_at = ? WHERE batch_id = ?",
+                    (json.dumps(snapshot), utc_now(), row["batch_id"]),
+                )
+                continue
         cursor = connection.execute("DELETE FROM food_events WHERE event_id = ?", (event_id,))
         return cursor.rowcount > 0
 

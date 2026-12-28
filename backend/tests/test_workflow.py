@@ -975,6 +975,101 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(confirmed.json()["status"], "OFFERING")
         self.assertEqual(confirmed.json()["food_summary"], "Three trays of rice remain in the back of house.")
 
+    def test_unknown_safety_details_are_acknowledged_and_route_to_safety_fallback(self):
+        _seed_demo_event()
+        event = storage.get_food_event("event-demo-banquet")
+        event["start"] = datetime.now(timezone.utc).isoformat()
+        event["end"] = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+        storage.save_food_event(event["id"], event)
+        job = self.client.post(f"/api/events/{event['id']}/select").json()
+        batch_id = job["batch_id"]
+        self.job_command(
+            batch_id,
+            "unknown-safety-outcome",
+            "END_OF_SERVICE_CONFIRMED",
+            "chef",
+            {"outcome": "some_left"},
+        )
+
+        confirmed = self.job_command(
+            batch_id,
+            "unknown-safety-confirmation",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Vegetable biryani"],
+                "photo_name": "voice-description",
+                "intake_method": "description",
+                "voice_note": "Vegetable biryani",
+                "untouched_confirmed": False,
+                "handling_history_confirmed": False,
+                "estimated_weight_kg": 8,
+            },
+        )
+
+        self.assertEqual(confirmed.status_code, 200)
+        job_events = confirmed.json()["events"]
+        self.assertTrue(any(event["type"] == "SAFETY_DETAILS_NOT_PROVIDED" for event in job_events))
+        self.assertFalse(confirmed.json()["untouched_confirmed"])
+        self.assertFalse(confirmed.json()["handling_history_confirmed"])
+        acknowledgements = self.client.get("/api/services/uae-food-bank/requests").json()
+        acknowledgement = next(
+            item for item in acknowledgements
+            if item["payload"].get("request_type") == "safety_details_acknowledgement"
+        )
+        self.assertEqual(acknowledgement["payload"]["missing_details"], [
+            "Food is untouched and has not been served",
+            "Food handling history is known",
+        ])
+        self.assertIn("not provided", acknowledgement["payload"]["message"])
+
+    def test_additional_food_requires_explicit_chef_confirmation(self):
+        _seed_demo_event()
+        event = storage.get_food_event("event-demo-banquet")
+        event["start"] = datetime.now(timezone.utc).isoformat()
+        event["end"] = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+        storage.save_food_event(event["id"], event)
+        job = self.client.post(f"/api/events/{event['id']}/select").json()
+        batch_id = job["batch_id"]
+        self.job_command(
+            batch_id,
+            "additional-food-outcome",
+            "END_OF_SERVICE_CONFIRMED",
+            "chef",
+            {"outcome": "some_left"},
+        )
+        photo_only_job = storage.get_job(batch_id)
+        photo_only_job["unmatched"] = ["salad"]
+        storage.save_job(batch_id, photo_only_job)
+        payload = {
+            "dishes": ["salad"],
+            "photo_name": "leftovers.jpg",
+            "intake_method": "photo",
+            "untouched_confirmed": True,
+            "handling_history_confirmed": True,
+            "estimated_weight_kg": 8,
+        }
+        rejected = self.job_command(
+            batch_id,
+            "additional-food-unconfirmed",
+            "CHEF_CONFIRMED",
+            "chef",
+            payload,
+        )
+        self.assertEqual(rejected.status_code, 422)
+
+        accepted = self.job_command(
+            batch_id,
+            "additional-food-confirmed",
+            "CHEF_CONFIRMED",
+            "chef",
+            {**payload, "confirmed_new_items": ["salad"]},
+        )
+
+        self.assertEqual(accepted.status_code, 200)
+        self.assertIn("salad", accepted.json()["dishes"])
+        self.assertIn("salad", accepted.json()["food_summary"])
+
     def test_event_countdown_waits_for_confirmed_end_of_service_surplus(self):
         _seed_demo_event()
         seeded_event = storage.get_food_event("event-demo-banquet")
@@ -1313,6 +1408,60 @@ class RescueWorkflowTests(unittest.TestCase):
         deleted_active_draft = self.client.delete("/api/events/event-in-use-test")
         self.assertEqual(deleted_active_draft.status_code, 200)
         self.assertEqual(self.client.get("/api/jobs/active").json()["event_id"], "")
+
+    def test_event_delete_detaches_all_active_draft_jobs_but_preserves_rescue_jobs(self):
+        event = {
+            "id": "event-delete-draft-links",
+            "name": "Draft links test",
+            "type": "Dinner",
+            "venue": "Test venue",
+            "start": "2026-11-16T18:00:00+04:00",
+            "end": "2026-11-16T22:00:00+04:00",
+            "guest_count": 40,
+            "contact": "Test contact",
+            "status": "planned",
+            "menu_items": [],
+        }
+        self.assertEqual(self.client.post("/api/events", json=event).status_code, 201)
+        first = self.client.post("/api/jobs").json()
+        second = self.client.post("/api/jobs").json()
+        for job in (first, second):
+            selected = self.client.post(f"/api/events/{event['id']}/select?batch_id={job['batch_id']}")
+            self.assertEqual(selected.status_code, 200)
+
+        deleted = self.client.delete(f"/api/events/{event['id']}")
+
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(storage.get_job(first["batch_id"])["event_id"], "")
+        self.assertEqual(storage.get_job(second["batch_id"])["event_id"], "")
+
+    def test_event_delete_is_blocked_if_any_rescue_is_in_progress(self):
+        event = {
+            "id": "event-delete-in-progress",
+            "name": "In-progress link test",
+            "type": "Dinner",
+            "venue": "Test venue",
+            "start": "2026-11-16T18:00:00+04:00",
+            "end": "2026-11-16T22:00:00+04:00",
+            "guest_count": 40,
+            "contact": "Test contact",
+            "status": "planned",
+            "menu_items": [],
+        }
+        self.assertEqual(self.client.post("/api/events", json=event).status_code, 201)
+        rescue = self.client.post("/api/jobs").json()
+        other_draft = self.client.post("/api/jobs").json()
+        self.client.post(f"/api/events/{event['id']}/select?batch_id={rescue['batch_id']}")
+        self.client.post(f"/api/events/{event['id']}/select?batch_id={other_draft['batch_id']}")
+        in_progress = storage.get_job(rescue["batch_id"])
+        in_progress["status"] = "OFFERING"
+        storage.save_job(rescue["batch_id"], in_progress)
+
+        response = self.client.delete(f"/api/events/{event['id']}")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNotNone(storage.get_food_event(event["id"]))
+        self.assertEqual(storage.get_job(other_draft["batch_id"])["event_id"], event["id"])
 
     def test_event_can_be_edited_with_location_and_contact(self):
         event = {

@@ -9498,7 +9498,6 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 
 @media (min-width: 768px) {
   .start-view .voice-intake-panel .voice-action-button {
-    width: 100%;
     max-width: 280px;
     min-height: 44px;
     justify-self: start;
@@ -9582,5 +9581,108 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .working-view .console-surprise-form input {
     width: 100%;
     min-width: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .working-view > .working-hero,
+  .working-view.has-expired-window > .working-hero {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-rows: auto;
+    align-items: center;
+    column-gap: 12px;
+    row-gap: 0;
+    width: 100%;
+    height: auto;
+    min-height: 92px;
+    padding: 10px 12px;
+  }
+
+  .working-view .countdown-ring,
+  .working-view.has-expired-window .countdown-ring {
+    grid-column: 1;
+    grid-row: 1;
+    width: 68px;
+    height: 68px;
+    margin: 0;
+  }
+
+  .working-view .working-hero-copy,
+  .working-view.has-expired-window .working-hero-copy {
+    display: grid;
+    grid-column: 2;
+    grid-row: 1;
+    align-content: center;
+    justify-items: start;
+    min-width: 0;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .working-view .working-hero-copy h1,
+  .working-view .working-hero-copy .countdown-caption {
+    width: auto;
+    max-width: 100%;
+    margin: 0;
+    text-align: left;
+  }
+
+  .working-view.has-expired-window > .working-hero {
+    grid-template-rows: auto auto;
+    row-gap: 6px;
+  }
+
+  .working-view.has-expired-window .expired-window-notice {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .working-view.has-expired-window .countdown-ring,
+  .working-view.has-expired-window .working-hero-copy {
+    grid-row: 2;
+  }
+
+  .working-view > .dashboard-action-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(132px, auto);
+    grid-template-areas:
+      "ask ask"
+      "agent weather";
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .working-view .agent-action-list {
+    display: flex;
+    grid-area: agent;
+    min-width: 0;
+    min-height: 132px;
+    height: auto;
+    overflow: hidden;
+  }
+
+  .working-view .agent-status-steps {
+    min-width: 0;
+    gap: 5px;
+  }
+
+  .working-view .agent-status-steps li {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .working-view .mobile-weather-status {
+    display: grid !important;
+    grid-area: weather;
+    width: 100%;
+    min-width: 0;
+    min-height: 132px;
+    height: 100%;
+    margin: 0;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: 4px;
+    padding: 8px;
   }
 }

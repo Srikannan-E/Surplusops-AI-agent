@@ -177,7 +177,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
     <div className="portal-content">
       <div className="portal-heading"><span className="step-kicker">{targetTier === 1 ? 'FOOD BANK · SIMULATED' : 'REGISTERED CHARITY · SIMULATED'}</span><h1>{accepted ? 'Offer accepted' : awaiting ? `Can you take ${job.estimated_weight_kg} kg of ${job.dishes.join(' and ')}?` : 'Waiting for an offer'}</h1><p>{job.batch_id}</p></div>
       <SafeWindowStatus job={job} />
-      {targetTier === 1 && job.status === 'DRAFT' && <EventNoticeInbox />}
+      {targetTier === 1 && <EventNoticeInbox />}
       {cancellationNotice && <section className="portal-state-card stop-state" role="status"><h2>Rescue plan cancelled</h2><p>{String(cancellationNotice.payload.message ?? cancellationNotice.summary)}</p></section>}
       {targetTier === 1 && job.status === 'DRAFT' && job.heads_up_sent ? <section className="offer-card">
         <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>Possible surplus heads-up</strong><small>SIMULATED PARTNER · non-binding estimate</small></span><span className="offer-live">STANDBY</span></div>
@@ -353,6 +353,9 @@ function EventNoticeInbox() {
     if (!existing || record.created_at > existing.created_at) noticesByEvent.set(record.payload.event_id, record)
   }
   const notices = [...noticesByEvent.values()].sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const safetyAcknowledgements = records
+    .filter((record) => record.payload.request_type === 'safety_details_acknowledgement')
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
   const display = (value: unknown) => typeof value === 'string' && value.trim() ? value : 'Not provided'
   const eventTime = (value: unknown) => {
     if (typeof value !== 'string') return 'Not provided'
@@ -365,6 +368,16 @@ function EventNoticeInbox() {
     {loading && <p role="status">Loading event notices…</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {!loading && !error && !notices.length && <p className="portal-caveat">No event notices yet. Newly saved event cards will appear here.</p>}
+    {safetyAcknowledgements.map((record) => (
+      <article className="event-notice-card" key={record.id}>
+        <div className="event-notice-title"><h3>{display(record.payload.event_name) || 'Rescue intake'}</h3><span>DETAILS NOT PROVIDED</span></div>
+        <p className="event-notice-simulation">Simulated rescue acknowledgement · no external service contacted</p>
+        <p>{display(record.payload.message)}</p>
+        {Array.isArray(record.payload.missing_details) && <ul>
+          {record.payload.missing_details.map((detail) => <li key={String(detail)}>{String(detail)}</li>)}
+        </ul>}
+      </article>
+    ))}
     {notices.map((record) => {
       const payload = record.payload
       const action = payload.action

@@ -357,13 +357,34 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByText(new Date('2026-11-16T17:30:00Z').toLocaleString())).toBeTruthy()
   })
 
+  it('shows unknown safety details in the Food Bank acknowledgement inbox', async () => {
+    setJob(makeJob({ status: 'COMPOST_REQUESTED' }))
+    apiMocks.getRecords.mockResolvedValue([{
+      id: 'safety-ack-1',
+      service: 'uae-food-bank',
+      status: 'SIMULATED_SAFETY_DETAILS_UNKNOWN',
+      created_at: '2026-12-28T12:00:00Z',
+      payload: {
+        request_type: 'safety_details_acknowledgement',
+        event_name: 'Evening banquet',
+        message: 'Kitchen did not provide safety details; compost fallback will be used.',
+        missing_details: ['Food handling history is known'],
+      },
+    }])
+    render(<FoodBankPortalPage />)
+
+    expect(await screen.findByText('DETAILS NOT PROVIDED')).toBeTruthy()
+    expect(screen.getByText('Food handling history is known')).toBeTruthy()
+    expect(screen.getByText('Kitchen did not provide safety details; compost fallback will be used.')).toBeTruthy()
+  })
+
   it('replaces event notices with the active rescue ask in the Food Bank portal', async () => {
     setJob(makeJob({ status: 'OFFERING', current_tier: 1 }))
     render(<FoodBankPortalPage />)
 
     expect(await screen.findByRole('heading', { name: /Can you take 24 kg/ })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Food safe-window countdown' })).toBeTruthy()
-    expect(screen.queryByRole('region', { name: 'Food Bank event notices' })).toBeNull()
+    expect(screen.getByRole('region', { name: 'Food Bank event notices' })).toBeTruthy()
   })
 
   it('shows the safe-window countdown on the logistics driver page', () => {
@@ -938,6 +959,7 @@ describe('ConsolePage three-state presentation', () => {
     if (!input) throw new Error('Photo input was not rendered.')
     fireEvent.change(input, { target: { files: [new File(['food'], 'meal.jpg', { type: 'image/jpeg' })] } })
     await screen.findByRole('heading', { name: 'Review food details' })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Vegetable biryani/ }))
   }
 
   it('analyzes up to three leftover photos with the optional description and allows gallery selection', async () => {
@@ -1013,7 +1035,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(command).toHaveBeenCalledWith('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'nothing_left' })
   })
 
-  it('starts the server countdown only after the intake confirmation command', async () => {
+  it('allows rescue confirmation when optional safety details are unknown', async () => {
     const job = makeJob()
     setJob(job)
     render(<ConsolePage />)
@@ -1021,15 +1043,13 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(screen.queryByText('60:00')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
-    expect((screen.getByRole('button', { name: 'Confirm and find a home' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(screen.getByLabelText('Food is untouched and has not been served'))
-    fireEvent.click(screen.getByLabelText('Food handling history is known'))
+    expect((screen.getByRole('button', { name: 'Confirm and find a home' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
 
     expect(vi.mocked(useJobSync).mock.results[0]?.value.command).toHaveBeenCalledWith(
       'CHEF_CONFIRMED',
       'chef',
-      expect.objectContaining({ untouched_confirmed: true, photo_name: 'meal.jpg' }),
+      expect.objectContaining({ untouched_confirmed: false, handling_history_confirmed: false, photo_name: 'meal.jpg' }),
     )
     expect(screen.queryByText('60:00')).toBeNull()
   })
@@ -1086,7 +1106,7 @@ describe('ConsolePage three-state presentation', () => {
       dishes: ['Vegetable biryani'],
       estimated_weight_kg: 18.5,
       photo_name: 'voice-description',
-      intake_method: 'description',
+      intake_method: 'combined',
       untouched_confirmed: true,
       handling_history_confirmed: true,
       voice_note: 'Three trays of rice remain in the back of house.',
@@ -1116,7 +1136,7 @@ describe('ConsolePage three-state presentation', () => {
 
     await waitFor(() => expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', expect.objectContaining({
       dishes: ['Vegetable biryani'],
-      intake_method: 'description',
+      intake_method: 'combined',
       voice_note: 'Vegetable biryani',
       untouched_confirmed: true,
       handling_history_confirmed: true,
@@ -1124,14 +1144,58 @@ describe('ConsolePage three-state presentation', () => {
   })
 
   it('suggests a saved-menu dish from a voice description for chef confirmation', async () => {
+    apiMocks.getFoodEvents.mockResolvedValue([{
+      ...demoEvent,
+      menu_items: [
+        demoEvent.menu_items[0],
+        { ...demoEvent.menu_items[0], id: 'menu-mutton', name: 'Mutton biryani' },
+        { ...demoEvent.menu_items[0], id: 'menu-chicken', name: 'Chicken biryani' },
+      ],
+    }])
     setJob(makeJob({ event_id: demoEvent.id }))
     render(<ConsolePage />)
     fireEvent.change(await screen.findByLabelText('Short description (optional)'), {
-      target: { value: 'Three trays of biryani are left over.' },
+      target: { value: 'Three trays of biriyani are left over.' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Review food details' }))
     expect(await screen.findByRole('heading', { name: 'Review food details' })).toBeTruthy()
-    expect((screen.getByLabelText('Vegetable biryani') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByRole('checkbox', { name: /Vegetable biryani/ }) as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('checkbox', { name: /Mutton biryani/ }) as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByRole('checkbox', { name: /Chicken biryani/ }) as HTMLInputElement).checked).toBe(false)
+    expect(screen.getAllByText(/Suggested by photo or description/).length).toBe(3)
+  })
+
+  it('offers menu variants and unlisted foods for explicit chef confirmation', async () => {
+    const command = vi.fn().mockResolvedValue(makeJob({ status: 'COMPOST_REQUESTED' }))
+    vi.mocked(useJobSync).mockReturnValue({
+      job: makeJob({ event_id: demoEvent.id }),
+      loading: false,
+      error: '',
+      reconnecting: false,
+      pending: false,
+      command,
+      refresh: vi.fn().mockResolvedValue(undefined),
+    })
+    render(<ConsolePage />)
+    fireEvent.change(await screen.findByLabelText('Short description (optional)'), {
+      target: { value: 'Two trays of biriyani and salad are left.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Review food details' }))
+
+    expect(await screen.findByText('Additional food not on the saved menu — confirm if present')).toBeTruthy()
+    expect((screen.getByRole('checkbox', { name: /Vegetable biryani/ }) as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByLabelText('salad · New item — requires your confirmation') as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Vegetable biryani/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /salad.*New item/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
+
+    await waitFor(() => expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', expect.objectContaining({
+      dishes: ['Vegetable biryani', 'salad'],
+      confirmed_new_items: ['salad'],
+      untouched_confirmed: false,
+      handling_history_confirmed: false,
+    })))
   })
 
   it('shows a live voice recording indicator while dictating event food details', async () => {
@@ -1269,7 +1333,7 @@ describe('ConsolePage three-state presentation', () => {
     await getToCheckView()
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
 
-    expect(screen.getByText('Confirm 100% untouched, back-of-house food with known handling history.')).toBeTruthy()
+    expect(screen.getByText(/These safety details are optional/)).toBeTruthy()
     fireEvent.click(screen.getByLabelText('Food is untouched and has not been served'))
     fireEvent.click(screen.getByLabelText('Food handling history is known'))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))

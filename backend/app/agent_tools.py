@@ -408,7 +408,8 @@ def analyze_photo(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     names = [str(item.get("name", "")) for item in menu_items]
     prompt = (
-        "Analyze leftover food in this photo against ONLY the supplied menu. Never invent dishes outside the menu. "
+        "Compare this photo against the supplied menu. Identify matching dishes only when supported by visible evidence. "
+        "List any identifiable food that is not on the menu in unknown_items; do not force it to match a menu dish or invent food. "
         "Return JSON {observations:[{menu_item,detected,tray_count_min,tray_count_max,confidence,notes}],unmatched:[],menu_items_not_seen:[]}. "
         "Counts are visual estimates, not safety decisions. A voice note is optional context, not proof of identity or safety. "
         f"Voice note: {voice_note[:500]}. Menu: " + json.dumps(names)

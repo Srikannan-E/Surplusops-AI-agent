@@ -1547,10 +1547,11 @@ def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
         else {}
     )
     detected_names = list(job.get("approved_items", []))
+    menu_detected_names = [name for name in detected_names if name in menu_names]
     plan: list[tuple[str, dict[str, Any], str]] = [
         ("build_event_card", {"event_id": event["id"]}, "Load the selected event and its saved menu."),
         ("analyze_leftover_photo", {"menu_names": menu_names, "photo_name": (job.get("photos") or [{}])[-1].get("name", "")}, "Use the photo analysis constrained to this event menu."),
-        ("compare_to_menu", {"menu_names": menu_names, "detected_names": detected_names}, "Reject detections outside the closed-set event menu."),
+        ("compare_to_menu", {"menu_names": menu_names, "detected_names": menu_detected_names}, "Validate photo-based menu matches; chef-confirmed additional items stay separate."),
     ]
     for name, inputs, rationale in plan:
         _record_tool_call(job, name, inputs, rationale)
@@ -2034,19 +2035,39 @@ def post_job_command(
                     raise HTTPException(status_code=409, detail="The selected event no longer exists.")
                 menu_names = {item["name"] for item in event["menu_items"] if item.get("confirmed") is True}
                 if not set(dishes).issubset(menu_names):
-                    raise HTTPException(status_code=422, detail="Only confirmed items from the selected event menu can be included.")
+                    confirmed_new_items = payload.get("confirmed_new_items", [])
+                    if not isinstance(confirmed_new_items, list) or not all(
+                        isinstance(item, str) and item.strip() for item in confirmed_new_items
+                    ):
+                        raise HTTPException(status_code=422, detail="Confirm each additional food item before including it.")
+                    detected_unknown_items = {
+                        str(item).strip().casefold() for item in job.get("unmatched", [])
+                    }
+                    explicit_new_items = {item.strip() for item in confirmed_new_items}
+                    invalid_new_items = [
+                        item for item in dishes
+                        if item not in menu_names and item not in explicit_new_items
+                    ]
+                    if invalid_new_items:
+                        raise HTTPException(status_code=422, detail="Confirm each additional food item before including it.")
+                    if any(item.strip().casefold() not in detected_unknown_items for item in explicit_new_items):
+                        if payload.get("intake_method") not in {"description", "combined"}:
+                            raise HTTPException(status_code=422, detail="Additional foods must come from photo or description intake.")
                 description_intake = (
                     payload.get("intake_method") in {"description", "combined"}
-                    and bool(str(payload.get("voice_note", "")).strip())
+                    and bool(str(payload.get("voice_note", "")).strip() or payload.get("confirmed_new_items"))
                 )
-                if not job.get("observations") and not description_intake:
+                if not job.get("observations") and not job.get("unmatched") and not description_intake:
                     raise HTTPException(status_code=409, detail="Analyze at least one leftover photo before confirming the rescue.")
                 detected_items = {
                     item["menu_item"]
                     for item in job.get("observations", [])
                     if item.get("detected") is True
                 }
-                if not description_intake and not set(dishes).issubset(detected_items):
+                photo_items = detected_items | {
+                    str(item).strip() for item in job.get("unmatched", [])
+                }
+                if not description_intake and not set(dishes).issubset(photo_items):
                     raise HTTPException(status_code=422, detail="A dish must be detected in the leftover photo before it can be included.")
                 job.update({
                     "event_name": event["name"],
@@ -2093,6 +2114,13 @@ def post_job_command(
                 })
             untouched = payload.get("untouched_confirmed") is True
             handling_history_confirmed = payload.get("handling_history_confirmed") is True
+            missing_safety_details = [
+                detail for detail, confirmed in (
+                    ("Food is untouched and has not been served", untouched),
+                    ("Food handling history is known", handling_history_confirmed),
+                )
+                if not confirmed
+            ]
             if job.get("event_id") and job.get("compost_only"):
                 untouched = False
             if job.get("event_id"):
@@ -2125,7 +2153,26 @@ def post_job_command(
             _append_job_event(job, event_type, command.actor, False, {
                 "untouched_confirmed": untouched,
                 "handling_history_confirmed": handling_history_confirmed,
+                "missing_safety_details": missing_safety_details,
             })
+            if missing_safety_details:
+                message = "Kitchen safety details were not provided for: " + "; ".join(missing_safety_details) + ". Human-food pickup is not authorized; the plan will use the safety fallback."
+                job["safety_details_status"] = message
+                _append_job_event(job, "SAFETY_DETAILS_NOT_PROVIDED", "agent", True, {
+                    "missing_details": missing_safety_details,
+                    "message": message,
+                })
+                if job.get("event_id"):
+                    create_record("uae-food-bank", {
+                        "request_type": "safety_details_acknowledgement",
+                        "batch_id": batch_id,
+                        "event_id": job["event_id"],
+                        "event_name": job.get("event_name", ""),
+                        "items": dishes,
+                        "missing_details": missing_safety_details,
+                        "message": message,
+                        "simulated": True,
+                    }, "SIMULATED_SAFETY_DETAILS_UNKNOWN")
             if untouched and handling_history_confirmed:
                 job["donation_intent"] = {
                     **job["donation_intent"],

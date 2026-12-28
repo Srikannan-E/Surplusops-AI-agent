@@ -76,6 +76,7 @@ class FoodEvent(StrictModel):
     pickup_location: str = Field(default="", max_length=240)
     location_latitude: float | None = Field(default=None, ge=-90, le=90)
     location_longitude: float | None = Field(default=None, ge=-180, le=180)
+    cooked_at: str | None = Field(default=None, max_length=40)
     start: str = Field(min_length=8, max_length=40)
     end: str = Field(min_length=8, max_length=40)
     guest_count: int = Field(ge=1, le=100000)

@@ -485,6 +485,7 @@ def create_food_event(event: FoodEvent) -> dict[str, Any]:
     if get_food_event(event.id) is not None:
         raise HTTPException(status_code=409, detail="An event with this id already exists.")
     result = event.model_dump()
+    result["cooked_at"] = event.cooked_at or datetime.now(timezone.utc).isoformat()
     notice = _record_food_bank_event_notice(result)
     result["food_bank_notice"] = {
         "id": notice["id"],
@@ -507,6 +508,7 @@ def _record_food_bank_event_notice(event: dict[str, Any]) -> dict[str, Any]:
             "venue": event["venue"],
             "pickup_location": event.get("pickup_location") or event["venue"],
             "start": event["start"],
+            "cooked_at": event.get("cooked_at") or event["start"],
             "end": event["end"],
             "guest_count": event["guest_count"],
             "contact": event["contact"],
@@ -532,6 +534,7 @@ def update_food_event(event_id: str, event: FoodEvent) -> dict[str, Any]:
         if active and active.get("event_id") == event_id and active.get("status") != "DRAFT":
             raise HTTPException(status_code=409, detail="This event is attached to an active rescue and cannot be edited.")
         result = event.model_dump()
+        result["cooked_at"] = existing.get("cooked_at") or existing.get("start") or event.start
         if existing and existing.get("food_bank_notice"):
             result["food_bank_notice"] = existing["food_bank_notice"]
         save_food_event(event_id, result)
@@ -2033,7 +2036,7 @@ def post_job_command(
                 if not set(dishes).issubset(menu_names):
                     raise HTTPException(status_code=422, detail="Only confirmed items from the selected event menu can be included.")
                 description_intake = (
-                    payload.get("intake_method") == "description"
+                    payload.get("intake_method") in {"description", "combined"}
                     and bool(str(payload.get("voice_note", "")).strip())
                 )
                 if not job.get("observations") and not description_intake:

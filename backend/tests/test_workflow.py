@@ -1245,6 +1245,7 @@ class RescueWorkflowTests(unittest.TestCase):
         created = self.client.post("/api/events", json=payload)
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["id"], payload["id"])
+        self.assertTrue(created.json()["cooked_at"])
         self.assertEqual(created.json()["food_bank_notice"]["status"], "SIMULATED_EVENT_NOTICE_SENT")
         self.assertTrue(created.json()["food_bank_notice"]["simulated"])
         saved = self.client.get("/api/events").json()
@@ -1258,6 +1259,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(notice["payload"]["request_type"], "event_notice")
         self.assertEqual(notice["payload"]["contact"], payload["contact"])
         self.assertEqual(notice["payload"]["pickup_location"], payload["pickup_location"])
+        self.assertEqual(notice["payload"]["cooked_at"], created.json()["cooked_at"])
         self.assertEqual(notice["payload"]["food_items"], payload["menu_items"])
         self.assertTrue(notice["payload"]["simulated"])
         selected = self.client.post(f"/api/events/{payload['id']}/select")
@@ -1319,6 +1321,7 @@ class RescueWorkflowTests(unittest.TestCase):
             "type": "Dinner",
             "venue": "Old venue",
             "pickup_location": "Old loading bay",
+            "cooked_at": "2026-11-16T17:15:00+04:00",
             "start": "2026-11-16T18:00:00+04:00",
             "end": "2026-11-16T22:00:00+04:00",
             "guest_count": 40,
@@ -1332,21 +1335,48 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(initial_notice["payload"]["food_items"], [])
         self.assertEqual(initial_notice["payload"]["contact"], event["contact"])
         self.assertEqual(self.client.post("/api/events/event-edit-test/select").status_code, 200)
+        self.assertEqual(initial_notice["payload"]["cooked_at"], event["cooked_at"])
         edited = {
             **event,
             "venue": "New venue",
             "pickup_location": "North loading bay",
+            "cooked_at": "2026-11-16T18:45:00+04:00",
             "location_latitude": 25.2048,
             "location_longitude": 55.2708,
             "contact": "Updated PIC · +971 50 000 0000",
         }
         response = self.client.put("/api/events/event-edit-test", json=edited)
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cooked_at"], event["cooked_at"])
         notices_after_edit = self.client.get("/api/services/uae-food-bank/requests").json()
         self.assertEqual(notices_after_edit, [initial_notice])
         active = self.client.get("/api/jobs/active").json()
         self.assertEqual(active["pickup_location"], "North loading bay")
         self.assertEqual(active["contact"], edited["contact"])
+
+    def test_legacy_event_edit_cannot_set_cooked_time(self):
+        event = {
+            "id": "event-legacy-cook-time",
+            "name": "Legacy event",
+            "type": "Dinner",
+            "venue": "Test venue",
+            "start": "2026-11-16T18:00:00+04:00",
+            "end": "2026-11-16T22:00:00+04:00",
+            "guest_count": 40,
+            "contact": "Test contact",
+            "status": "planned",
+            "menu_items": [],
+        }
+        self.assertEqual(self.client.post("/api/events", json=event).status_code, 201)
+        legacy_record = main_app.get_food_event(event["id"])
+        legacy_record.pop("cooked_at")
+        storage.save_food_event(event["id"], legacy_record)
+
+        edited = {**event, "cooked_at": "2026-11-16T19:00:00+04:00"}
+        response = self.client.put(f"/api/events/{event['id']}", json=edited)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cooked_at"], event["start"])
 
     def test_quick_rescue_uses_entered_details_without_event_menu(self):
         job = self.client.get("/api/jobs/active").json()

@@ -380,6 +380,7 @@ function EventNoticeInbox() {
           <div><dt>Pickup address</dt><dd>{display(payload.pickup_location)}</dd></div>
           <div><dt>Contact</dt><dd>{display(payload.contact)}</dd></div>
           <div><dt>Event time</dt><dd>{eventTime(payload.start)} – {eventTime(payload.end)}</dd></div>
+          <div><dt>Food cooked at</dt><dd>{eventTime(payload.cooked_at)}</dd></div>
         </dl>
         <div className="event-notice-food"><strong>Food and menu</strong>
           {foodItems.length ? <ul>{foodItems.map((item, index) => {

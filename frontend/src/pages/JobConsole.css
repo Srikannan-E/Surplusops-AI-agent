@@ -9495,3 +9495,92 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     grid-row: 2;
   }
 }
+
+@media (min-width: 768px) {
+  .start-view .voice-intake-panel .voice-action-button {
+    width: 100%;
+    max-width: 280px;
+    min-height: 44px;
+    justify-self: start;
+    margin-left: 12px;
+  }
+}
+
+@media (max-width: 767px) {
+  .working-view > .external-tracking-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(160px, auto) minmax(110px, auto) minmax(130px, auto);
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .working-view .external-tracking-panel .external-tracking-heading {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .working-view .external-tracking-panel .route-preview {
+    grid-column: 1;
+    grid-row: 2;
+    height: 160px;
+    min-height: 160px;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    display: grid;
+    grid-column: 1;
+    grid-row: 3;
+    min-height: 110px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper {
+    display: flex;
+    grid-column: 1;
+    grid-row: 4;
+    min-height: 130px;
+    max-height: 280px;
+    overflow: hidden;
+  }
+
+  .working-view > .dashboard-action-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    grid-template-areas:
+      "ask"
+      "agent"
+      "weather";
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .working-view .console-surprise-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 0;
+    align-content: start;
+  }
+
+  .working-view .console-surprise-details h2 {
+    display: flex;
+  }
+
+  .working-view .console-surprise-form {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .working-view .console-surprise-form input {
+    width: 100%;
+    min-width: 0;
+  }
+}

@@ -247,6 +247,7 @@ export type FoodEvent = {
   pickup_location?: string
   location_latitude?: number | null
   location_longitude?: number | null
+  cooked_at?: string | null
   start: string
   end: string
   guest_count: number

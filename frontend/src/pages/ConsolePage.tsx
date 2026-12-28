@@ -55,6 +55,13 @@ const formatClock = (totalSeconds: number) =>
 
 const TIMER_FULL_SECONDS = 3600
 
+function suggestMenuDishes(description: string, menuItems: EventMenuItem[]) {
+  const mentionedWords = new Set(description.toLocaleLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 3))
+  return menuItems
+    .filter((item) => item.name.toLocaleLowerCase().split(/[^a-z0-9]+/).some((word) => word.length >= 3 && mentionedWords.has(word)))
+    .map((item) => item.name)
+}
+
 function timerPaint(remainingSeconds: number) {
   const ratio = Math.max(0, Math.min(1, remainingSeconds / TIMER_FULL_SECONDS))
   const mix = (from: [number, number, number], to: [number, number, number], amount: number) => {
@@ -377,6 +384,7 @@ function StartView({ job }: { job: DemoJob }) {
   const [showNewEvent, setShowNewEvent] = useState(false)
   const [eventName, setEventName] = useState('')
   const [eventVenue, setEventVenue] = useState('')
+  const [eventCookedAt, setEventCookedAt] = useState('')
   const [pickupPoint, setPickupPoint] = useState('')
   const [pickupCoordinates, setPickupCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
   const [locationStatus, setLocationStatus] = useState('')
@@ -486,7 +494,11 @@ function StartView({ job }: { job: DemoJob }) {
           fallback: results.some((item) => item.model.fallback),
         },
       }
-      setAnalysis(result); setSelected(result.approved_items); setStep('check')
+      const describedDishes = suggestMenuDishes(voiceNote, selectedEvent.menu_items)
+      setAnalysis(result)
+      setSelected([...new Set([...result.approved_items, ...voiceSelectedDishes, ...describedDishes])])
+      setLooksRight(false)
+      setStep('check')
     } catch (cause) {
       setFormError(cause instanceof Error ? cause.message : 'Photo analysis failed.')
     } finally {
@@ -646,6 +658,7 @@ function StartView({ job }: { job: DemoJob }) {
         type: 'Event menu',
         venue: eventVenue.trim() || 'Venue details to confirm',
         pickup_location: pickupPoint.trim() || eventVenue.trim() || 'Venue details to confirm',
+        cooked_at: eventCookedAt ? new Date(eventCookedAt).toISOString() : undefined,
         location_latitude: pickupCoordinates?.latitude ?? null,
         location_longitude: pickupCoordinates?.longitude ?? null,
         start: now.toISOString(),
@@ -689,7 +702,18 @@ function StartView({ job }: { job: DemoJob }) {
     setBusy(true)
     try {
       await selectFoodEvent(event.id, job.batch_id)
-      setSelectedEvent(event); setStep('photos'); setManagerMode(false); setFormError('')
+      setSelectedEvent(event)
+      setPhotos([])
+      setAnalysis(null)
+      setSelected([])
+      setVoiceNote('')
+      setVoiceSelectedDishes([])
+      setVoiceUntouched(false)
+      setVoiceHandlingKnown(false)
+      setLooksRight(false)
+      setStep('photos')
+      setManagerMode(false)
+      setFormError('')
     } catch (cause) {
       setFormError(cause instanceof Error ? cause.message : 'Could not select this event.')
     } finally {
@@ -712,16 +736,28 @@ function StartView({ job }: { job: DemoJob }) {
   }
 
   const submit = async () => {
-    if (!selected.length || !looksRight || !analysis || !selectedEvent) {
-      setFormError(!looksRight ? 'Confirm the proposed dishes before continuing.' : 'No menu dishes were identified.')
+    if (!selected.length || !looksRight || !selectedEvent) {
+      setFormError(!looksRight ? 'Review and confirm the food details before continuing.' : 'Select at least one saved-menu dish.')
+      return
+    }
+    if (!voiceUntouched || !voiceHandlingKnown) {
+      setFormError('Confirm that the food is untouched and its handling history is known.')
       return
     }
     const confirmedWeight = Number(surplusWeightKg)
     if (!Number.isFinite(confirmedWeight) || confirmedWeight <= 0) { setFormError('Enter a valid weight.'); return }
+    const detectedDishes = new Set((analysis?.observations ?? []).filter((item) => item.detected).map((item) => item.menu_item))
+    const descriptionIntake = !analysis
+      || Boolean(voiceNote.trim())
+      || selected.some((dish) => !detectedDishes.has(dish))
+    const foodDescription = voiceNote.trim() || selected.join(', ')
     try {
       if (job.event_id && job.end_of_service_outcome !== 'some_left') await command('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'some_left' })
       await command('CHEF_CONFIRMED', 'chef', {
-        dishes: selected, photo_name: photos.map((p) => p.name).join(', ') || 'leftover-photo',
+        dishes: selected,
+        photo_name: photos.map((p) => p.name).join(', ') || 'voice-description',
+        ...(descriptionIntake ? { intake_method: 'description', voice_note: foodDescription } : {}),
+        food_description: foodDescription,
         untouched_confirmed: true, handling_history_confirmed: true, estimated_weight_kg: confirmedWeight,
       })
     } catch (cause) {
@@ -732,24 +768,18 @@ function StartView({ job }: { job: DemoJob }) {
   const submitVoiceIntake = async () => {
     if (!selectedEvent) return
     const description = voiceNote.trim()
-    if (!description) { setFormError('Add a description or voice note first.'); return }
-    const confirmedWeight = Number(surplusWeightKg)
-    if (!Number.isFinite(confirmedWeight) || confirmedWeight <= 0) { setFormError('Enter a valid weight.'); return }
-    const matchedDishes = selectedEvent.menu_items
-      .map((item) => item.name)
-      .filter((name) => description.toLocaleLowerCase().includes(name.toLocaleLowerCase()))
-    const voiceDishes = [...new Set([...voiceSelectedDishes, ...matchedDishes])]
-    if (!voiceDishes.length) { setFormError('Select at least one saved-menu dish that matches your description.'); return }
-    try {
-      if (job.event_id && job.end_of_service_outcome !== 'some_left') await command('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'some_left' })
-      await command('CHEF_CONFIRMED', 'chef', {
-        dishes: voiceDishes, photo_name: 'voice-description', intake_method: 'description',
-        untouched_confirmed: voiceUntouched, handling_history_confirmed: voiceHandlingKnown,
-        estimated_weight_kg: confirmedWeight, voice_note: description,
-      })
-    } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : 'Could not start the rescue.')
+    const matchedDishes = suggestMenuDishes(description, selectedEvent.menu_items)
+    const detectedDishes = (analysis?.observations ?? []).filter((item) => item.detected).map((item) => item.menu_item)
+    const dishes = [...new Set([...detectedDishes, ...voiceSelectedDishes, ...matchedDishes])]
+    if (!description && !voiceSelectedDishes.length && !analysis) {
+      setFormError('Add a description, choose a saved-menu dish, or upload a food photo.')
+      return
     }
+    if (!dishes.length) { setFormError('Choose at least one saved-menu dish or upload a food photo to identify dishes.'); return }
+    setSelected(dishes)
+    setLooksRight(false)
+    setFormError('')
+    setStep('check')
   }
 
   const submitQuickRescue = async () => {
@@ -849,12 +879,13 @@ function StartView({ job }: { job: DemoJob }) {
               ))}
             </div>
           ) : <p className="simple-hint">No saved menus yet.</p>}
-          <button className="simple-primary" onClick={() => { setMenuFiles([]); setMenuItems([]); setShowNewEvent(true) }} type="button"><Plus size={18} />Add event menu</button>
+          <button className="simple-primary" onClick={() => { setMenuFiles([]); setMenuItems([]); setEventCookedAt(''); setShowNewEvent(true) }} type="button"><Plus size={18} />Add event menu</button>
         </>
       ) : (
         <div className="new-event-form menu-upload-panel">
           <h2>{eventName || 'Add a menu'}</h2>
           <label className="menu-location-field">Venue name<input required value={eventVenue} onChange={(e) => setEventVenue(e.target.value)} placeholder="Hotel or venue name" /></label>
+          <label className="menu-location-field">Food cooked at (optional)<input type="datetime-local" value={eventCookedAt} onChange={(e) => setEventCookedAt(e.target.value)} /></label>
           <label className="menu-location-field">Pickup point<input required value={pickupPoint} onChange={(e) => setPickupPoint(e.target.value)} placeholder="Building, entrance, loading bay" /></label>
           <button aria-label="Capture required pickup coordinates" className="simple-secondary" onClick={captureLocation} type="button">{pickupCoordinates ? 'Refresh device coordinates' : 'Capture device coordinates'}</button>
           {locationStatus && <p className="location-status" role={/denied|turned off|could not|unavailable|timed out|does not provide/i.test(locationStatus) ? 'alert' : 'status'}>{locationStatus}</p>}
@@ -910,7 +941,7 @@ function StartView({ job }: { job: DemoJob }) {
             <button className="simple-secondary" disabled={busy} onClick={() => { setPendingEndOutcome('not_sure'); photoInput.current?.click() }} type="button">Not sure — review photos</button>
           </div>
           <div className="voice-intake-panel">
-            <p className="location-status">Use food-only photos. Photos are sent to the configured AI provider for draft suggestions and are not saved by SafiOps.</p>
+            <p className="location-status">Add food photos, a description, saved-menu dishes, or any combination. Photos are sent to the configured AI provider for draft suggestions and are not saved by SafiOps.</p>
             {analysisProgress && <p className="simple-processing-status" role="status"><span className="simple-processing-spinner" />{analysisProgress}</p>}
             <label className="leftover-note" htmlFor="voice-note">Short description (optional)<textarea id="voice-note" rows={2} value={voiceNote} onChange={(e) => setVoiceNote(e.target.value)} /></label>
             <div className="voice-safety-checks" aria-label="Food safety confirmations">
@@ -938,7 +969,7 @@ function StartView({ job }: { job: DemoJob }) {
               {listening ? 'Stop listening' : 'Voice description'}
             </button>
             {listening && <p className="voice-listening-status" role="status">Listening — speak now</p>}
-            <button className="simple-primary" disabled={pending || !voiceNote.trim()} onClick={() => void submitVoiceIntake()} type="button"><Route size={18} />{pending ? 'Starting…' : 'Start rescue'}</button>
+            <button className="simple-primary" disabled={pending || (!voiceNote.trim() && !voiceSelectedDishes.length && !analysis)} onClick={() => void submitVoiceIntake()} type="button"><Route size={18} />Review food details</button>
           </div>
         </>
       )}
@@ -946,27 +977,43 @@ function StartView({ job }: { job: DemoJob }) {
     </section>
   )
 
-  const verifyView = analysis ? (
-    <section className="simple-intake" aria-label="Verify detected food">
-      <div className="simple-intake-title"><p className="simple-eyebrow">PHOTO CHECK</p><h1>{looksRight ? 'One safety check' : 'Does this look right?'}</h1></div>
-      {analysis.model.fallback && <p className="location-status" role="status">Demo fallback suggestions are not image recognition. Review the food yourself; the untouched and handling confirmations are still required.</p>}
-      <div className="detected-food-list">
-        {analysis.observations.filter((i) => i.detected).map((item) => (
+  const verifyView = step === 'check' && selectedEvent ? (
+    <section className="simple-intake" aria-label="Verify food details">
+      <div className="simple-intake-title"><p className="simple-eyebrow">CHEF CONFIRMATION</p><h1>{looksRight ? 'Confirm food safety' : 'Review food details'}</h1><p>Check the combined photo suggestions, description, and selected dishes before the rescue starts.</p></div>
+      {analysis?.model.fallback && <p className="location-status" role="status">Demo fallback suggestions are not image recognition. Verify every dish yourself.</p>}
+      {analysis && <div className="detected-food-list">
+        {analysis.observations.filter((item) => item.detected).map((item) => (
           <div className="detected-food-item" key={item.menu_item}>
             <span>✓</span><strong>{item.menu_item}</strong><small>{item.tray_count_min}–{item.tray_count_max} trays</small>
           </div>
         ))}
-      </div>
-      <label className="surplus-weight-field">Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(e) => setSurplusWeightKg(e.target.value)} /></label>
+      </div>}
+      <label className="leftover-note" htmlFor="confirmed-food-description">Food description (optional)<textarea id="confirmed-food-description" rows={3} value={voiceNote} onChange={(event) => setVoiceNote(event.target.value)} placeholder="Describe the leftover food or preparation details" /></label>
+      <fieldset className="voice-menu-dishes">
+        <legend>Confirm which saved-menu dishes are left</legend>
+        {selectedEvent.menu_items.map((item) => (
+          <label key={item.id}>
+            <input checked={selected.includes(item.name)} onChange={(event) => setSelected((current) => event.target.checked
+              ? [...new Set([...current, item.name])]
+              : current.filter((dish) => dish !== item.name))} type="checkbox" />
+            {item.name}
+          </label>
+        ))}
+      </fieldset>
+      <label className="surplus-weight-field">Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(event) => setSurplusWeightKg(event.target.value)} /></label>
       {!looksRight ? (
         <>
-          <button className="simple-primary" disabled={!selected.length} onClick={() => setLooksRight(true)} type="button">Looks right</button>
-          <button className="simple-secondary" onClick={() => { setAnalysis(null); setStep('photos') }} type="button">Retake photo</button>
+          <button className="simple-primary" disabled={!selected.length} onClick={() => setLooksRight(true)} type="button">Food details look right</button>
+          {analysis && <button className="simple-secondary" onClick={() => { setAnalysis(null); setStep('photos') }} type="button">Retake photo</button>}
         </>
       ) : (
         <>
           <p className="safety-confirm-copy">Confirm 100% untouched, back-of-house food with known handling history.</p>
-          <button className="simple-primary" disabled={pending || !selected.length} onClick={() => void submit()} type="button">
+          <div className="voice-safety-checks" aria-label="Food safety confirmations">
+            <label><input checked={voiceUntouched} onChange={(event) => setVoiceUntouched(event.target.checked)} type="checkbox" />Food is untouched and has not been served</label>
+            <label><input checked={voiceHandlingKnown} onChange={(event) => setVoiceHandlingKnown(event.target.checked)} type="checkbox" />Food handling history is known</label>
+          </div>
+          <button className="simple-primary" disabled={pending || !selected.length || !voiceUntouched || !voiceHandlingKnown} onClick={() => void submit()} type="button">
             {pending ? 'Starting rescue…' : 'Confirm and find a home'}
           </button>
         </>

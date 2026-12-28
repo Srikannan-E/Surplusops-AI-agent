@@ -27,6 +27,7 @@ export function EventHubPage() {
   const [editing, setEditing] = useState<FoodEvent | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [draft, setDraft] = useState<EventDraft>(emptyDraft)
+  const [cookedAt, setCookedAt] = useState('')
   const [menuItems, setMenuItems] = useState<EventMenuItem[]>([])
   const [menuConfirmed, setMenuConfirmed] = useState(false)
   const [coordinates, setCoordinates] = useState<{ latitude: number; longitude: number } | null>(null)
@@ -49,6 +50,7 @@ export function EventHubPage() {
   const beginCreate = () => {
     setEditing(null)
     setDraft(emptyDraft())
+    setCookedAt('')
     setMenuItems([])
     setMenuConfirmed(false)
     setCoordinates(null)
@@ -66,6 +68,7 @@ export function EventHubPage() {
       pickup_location: event.pickup_location || event.venue,
       contact: event.contact,
     })
+    setCookedAt('')
     setMenuItems(event.menu_items)
     setMenuConfirmed(event.menu_items.every((item) => item.confirmed))
     setCoordinates(event.location_latitude != null && event.location_longitude != null
@@ -157,6 +160,7 @@ export function EventHubPage() {
       pickup_location: draft.pickup_location.trim(),
       location_latitude: coordinates?.latitude ?? null,
       location_longitude: coordinates?.longitude ?? null,
+      cooked_at: editing ? editing.cooked_at : cookedAt ? new Date(cookedAt).toISOString() : undefined,
       start: editing?.start ?? now.toISOString(),
       end: editing?.end ?? new Date(now.getTime() + 4 * 60 * 60_000).toISOString(),
       guest_count: editing?.guest_count ?? 1,
@@ -236,6 +240,9 @@ export function EventHubPage() {
           <label>Venue<input required value={draft.venue} onChange={(event) => setDraft({ ...draft, venue: event.target.value })} /></label>
           <label>Person in charge · phone<input required value={draft.contact} onChange={(event) => setDraft({ ...draft, contact: event.target.value })} placeholder="Name · mobile number" /></label>
           <label className="event-location-field">Pickup address<input required value={draft.pickup_location} onChange={(event) => setDraft({ ...draft, pickup_location: event.target.value })} placeholder="Building, entrance, loading bay" /></label>
+          {editing
+            ? <p className="event-readonly-detail"><strong>Food cooked at:</strong> {editing.cooked_at ? new Date(editing.cooked_at).toLocaleString() : 'Not recorded'}</p>
+            : <label>Food cooked at (optional)<input type="datetime-local" value={cookedAt} onChange={(event) => setCookedAt(event.target.value)} /></label>}
           <button aria-label="Capture required pickup coordinates" className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />{coordinates ? 'Refresh device location' : 'Use device location'}</button>
         </div>
         {locationStatus && <p className="location-status" role={/denied|turned off|could not|unavailable|timed out|does not provide/i.test(locationStatus) ? 'alert' : 'status'}>{locationStatus}</p>}

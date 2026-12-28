@@ -240,6 +240,7 @@ describe('ConsolePage three-state presentation', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     delete (window as Window & { SpeechRecognition?: unknown }).SpeechRecognition
     Reflect.deleteProperty(window, 'isSecureContext')
@@ -495,6 +496,7 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.click(demoButton)
 
     expect(screen.getByRole('dialog', { name: 'Demo controls' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reset job' })).toBeNull()
     expect(await screen.findByLabelText('Food Bank portal QR code')).toBeTruthy()
     expect(screen.getByLabelText('Driver portal QR code')).toBeTruthy()
     expect(screen.getByLabelText('Charity portal QR code')).toBeTruthy()
@@ -550,6 +552,8 @@ describe('ConsolePage three-state presentation', () => {
         rationale: 'Check current ambient conditions.',
       },
     }
+    const intakeEvent = makeEvent('CHEF_CONFIRMED', 'Chef confirmed the surplus food.')
+    const safetyEvent = makeEvent('WINDOW_COMPUTED', 'The safe window was calculated.')
     setJob(makeJob({
       status: 'OFFERING',
       untouched_confirmed: true,
@@ -564,7 +568,13 @@ describe('ConsolePage three-state presentation', () => {
         destination_location: 'UAE Food Bank hub (simulated)',
         eta_min: 20,
       }],
-      events: [makeEvent('JOB_CREATED', 'Job created.'), toolEvent, makeEvent('OFFER_SENT', 'An offer was sent to Food Bank / charity.')],
+      events: [
+        makeEvent('JOB_CREATED', 'Job created.'),
+        intakeEvent,
+        safetyEvent,
+        toolEvent,
+        makeEvent('OFFER_SENT', 'An offer was sent to Food Bank / charity.'),
+      ],
     }))
     render(<ConsolePage />)
 
@@ -580,8 +590,34 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByText(/Estimated travel time: 20 min/)).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Process timeline' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'What the agent is doing' })).toBeTruthy()
-    expect(screen.getByText('Recipients').closest('li')?.className).toContain('agent-node-done')
+    expect(screen.getByText('Partner').closest('li')?.className).toContain('agent-node-current')
+    expect(document.querySelectorAll('.agent-status-steps li')).toHaveLength(5)
+    expect(screen.queryByRole('status', { name: 'AI' })).toBeNull()
     expect(within(screen.getByRole('region', { name: 'Weather check' })).getAllByText(/Clear, 34°C/).length).toBeGreaterThan(0)
+  })
+
+  it('keeps the countdown advancing using a monotonic local clock', () => {
+    vi.useFakeTimers()
+    const now = new Date('2026-12-29T00:00:00.000Z')
+    vi.setSystemTime(now)
+    const job = makeJob({
+      status: 'OFFERING',
+      remaining_safe_seconds: 3600,
+      server_time: now.toISOString(),
+      events: [
+        makeEvent('CHEF_CONFIRMED', 'Chef confirmed the surplus food.'),
+        makeEvent('WINDOW_COMPUTED', 'The safe window was calculated.'),
+        makeEvent('OFFER_SENT', 'An offer was sent to the Food Bank.'),
+      ],
+    })
+    setJob(job)
+    render(<ConsolePage />)
+
+    expect(screen.getByLabelText('60:00 time left')).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(3000)
+    })
+    expect(screen.getByLabelText('59:57 time left')).toBeTruthy()
   })
 
   it('shows tracking and rescue-plan history newest first', () => {
@@ -747,7 +783,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(within(timeline).getByText('Compost').closest('li')?.textContent).toContain('Now')
     expect(within(timeline).getByText('Chef').closest('li')?.textContent).toContain('15kg')
     expect(await screen.findByText('321654')).toBeTruthy()
-    expect(screen.getByText('Codes').closest('li')?.className).toContain('agent-node-done')
+    expect(within(screen.getByRole('list', { name: 'Rescue steps' })).getByText('Compost').closest('li')?.className).toContain('agent-node-current')
     expect(within(screen.getByRole('region', { name: 'Weather check' })).getAllByText(/Rain, 29°C/).length).toBeGreaterThan(0)
     expect(screen.getByLabelText('Weather: Rain, 29°C · wind 18 km/h').textContent).toContain('Rain, 29°C')
   })

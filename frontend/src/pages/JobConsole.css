@@ -5762,7 +5762,7 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 .rescue-plan-history {
   display: grid;
   gap: 4px;
-  margin: 0;
+  margin: 10px 0 0 0;
   padding: 0;
   list-style: none;
 }
@@ -9785,6 +9785,7 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   }
 
   .working-view > .dashboard-action-row {
+    height: auto;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: auto minmax(132px, auto);
     grid-template-areas:
@@ -9799,18 +9800,62 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     grid-area: agent;
     min-width: 0;
     min-height: 132px;
-    height: auto;
+    height: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    padding: 8px;
     overflow: hidden;
   }
 
+  .working-view .agent-status-heading {
+    display: block;
+  }
+
+  .working-view .agent-status-title {
+    display: block;
+    width: 100%;
+  }
+
+  .working-view .agent-status-title h2 {
+    margin: 0 0 6px;
+    font-size: 10px;
+  }
+
   .working-view .agent-status-steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
     min-width: 0;
-    gap: 5px;
+    gap: 5px 4px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
   }
 
   .working-view .agent-status-steps li {
+    display: flex;
     min-width: 0;
+    width: auto;
+    height: auto;
+    align-items: center;
+    justify-items: initial;
+    gap: 4px;
     overflow-wrap: anywhere;
+    font-size: 8px;
+    line-height: 1.15;
+    text-align: left;
+  }
+
+  .working-view .agent-status-steps li > span:last-child {
+    display: block;
+  }
+
+  .working-view .agent-status-steps .agent-node-icon {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
   }
 
   .working-view .mobile-weather-status {

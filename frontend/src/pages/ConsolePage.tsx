@@ -4,12 +4,12 @@ import { BrandMark } from '../components/BrandMark'
 import {
   Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle,
   Landmark, HeartHandshake, CloudRain, CalendarClock, Users, ClipboardCheck,
-  KeyRound, ShieldAlert, Check, X, ShoppingBag, Menu as MenuIcon,
+  ShieldAlert, Check, X, ShoppingBag, Menu as MenuIcon,
 } from 'lucide-react'
 import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
-  getApiBase, getFoodEvents, getJob, getAIHealth, getHotelRecord,
+  getApiBase, getFoodEvents, getJob, getHotelRecord,
   buildPortalShareHref, getDemoAdminToken, getPublicBaseUrl, isDemoAdminTokenRequired,
   createDemoJob, setSessionDemoJobId,
   menuExtractionFailureMessage, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey,
@@ -109,19 +109,28 @@ function timerPaint(remainingSeconds: number) {
 }
 
 function useLiveRemainingSeconds(job: DemoJob) {
-  const [tick, setTick] = useState(0)
+  const [clock, setClock] = useState<{ key: string; remaining: number; elapsedSeconds: number } | null>(null)
   const stopped = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER', 'WINDOW_EXPIRED'].includes(job.status) || job.cancelled
+  const key = `${job.batch_id}:${job.server_time}:${job.remaining_safe_seconds}:${job.clock_speed}`
+  const speed = job.clock_speed > 0 ? job.clock_speed : 1
   useEffect(() => {
     if (stopped) return
-    const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
+    const serverMs = Date.parse(job.server_time)
+    const serverElapsed = Number.isFinite(serverMs) ? Math.max(0, (Date.now() - serverMs) / 1000) : 0
+    const remaining = Math.max(0, job.remaining_safe_seconds - serverElapsed * speed)
+    const startedAt = performance.now()
+    const timer = window.setInterval(() => {
+      setClock({
+        key,
+        remaining,
+        elapsedSeconds: Math.max(0, (performance.now() - startedAt) / 1000),
+      })
+    }, 1000)
     return () => window.clearInterval(timer)
-  }, [job.batch_id, stopped])
-  void tick
-  if (stopped) return job.remaining_safe_seconds
-  const serverMs = Date.parse(job.server_time)
-  const elapsedSeconds = Number.isFinite(serverMs) ? Math.max(0, (Date.now() - serverMs) / 1000) : 0
-  const speed = job.clock_speed > 0 ? job.clock_speed : 1
-  return Math.max(0, Math.round(job.remaining_safe_seconds - elapsedSeconds * speed))
+  }, [job.batch_id, job.remaining_safe_seconds, job.server_time, key, speed, stopped])
+  if (stopped) return Math.max(0, job.remaining_safe_seconds)
+  if (!clock || clock.key !== key) return Math.max(0, job.remaining_safe_seconds)
+  return Math.max(0, Math.round(clock.remaining - clock.elapsedSeconds * speed))
 }
 
 function rescueHero(job: DemoJob) {
@@ -316,19 +325,10 @@ function HallContextLink({ event }: { event: FoodEvent }) {
 }
 
 function ConsoleHeader({ job, reconnecting, onDemo }: { job: DemoJob; reconnecting: boolean; onDemo: () => void }) {
-  const [aiLabel, setAiLabel] = useState('AI: fallback')
-  useEffect(() => {
-    let active = true
-    void getAIHealth()
-      .then((h) => active && setAiLabel(h.status === 'live' ? `AI: live (${h.provider === 'nvidia' ? 'NVIDIA' : 'Gemini'})` : 'AI: fallback'))
-      .catch(() => active && setAiLabel('AI: fallback'))
-    return () => { active = false }
-  }, [])
-
   const working = job.status !== 'DRAFT' && job.status !== 'SEALED'
   return (
     <header className={`simple-header${working ? ' simple-header-working' : ''}`}>
-      <a className="simple-brand" href="/" aria-label="SafiOps home"><BrandMark className="simple-brand-logo" />SafiOps</a>
+      <a className="simple-brand" href="/" aria-label="SafiOps home"><BrandMark className="simple-brand-logo" /></a>
       {working && (
         <div className="dual-progress" aria-label="Rescue progress">
           <Journey job={job} />
@@ -338,7 +338,6 @@ function ConsoleHeader({ job, reconnecting, onDemo }: { job: DemoJob; reconnecti
       <div className="simple-header-actions">
         {reconnecting && <span className="simple-reconnect" role="status">Reconnecting</span>}
         {job.clock_speed === 60 && <span className="simple-speed" role="status">Sped up</span>}
-        <span className="ai-health-badge" role="status" title={aiLabel}>AI</span>
         <button aria-label="Open demo controls" className="simple-secondary demo-controls-button" onClick={onDemo} type="button">
           <MenuIcon aria-hidden="true" className="demo-controls-icon" size={18} />
           <span>Demo</span>
@@ -1370,7 +1369,6 @@ function AgentDecisionTrace({ event }: { event: JobEvent }) {
 function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: () => void; adminMessage: string }) {
   const { command, pending } = useJobSync()
   const [showQr, setShowQr] = useState(true)
-  const [menuOpen, setMenuOpen] = useState(false)
   const [recoveryError, setRecoveryError] = useState('')
   const [adminToken, setAdminToken] = useState(getDemoAdminToken)
   const hasChefConfirmation = job.events.some((event) => event.type === 'CHEF_CONFIRMED' && event.actor === 'chef')
@@ -1466,11 +1464,7 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
             ))}
           </div>
         </section>
-        <div className="simple-reset-menu">
-          <button aria-expanded={menuOpen} className="simple-secondary" onClick={() => setMenuOpen((o) => !o)} type="button">…</button>
-          {menuOpen && <button className="simple-story" disabled={pending} onClick={() => { if (window.confirm('Reset job?')) void resetJob() }} type="button">Reset job</button>}
-          {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
-        </div>
+        {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
       </aside>
     </div>
   )
@@ -1556,20 +1550,50 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
       : weatherReading || 'Checking live weather…'
 
   const hasEvent = (...types: string[]) => job.events.some((event) => types.includes(event.type))
-  const recipientComplete = hasEvent('OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED')
-  const recipientStarted = recipientComplete || hasEvent('JUDGEMENT_OPTIONS')
-  const planStarted = hasEvent('PLAN_STEP', 'FALLBACK', 'POLICY_BLOCK')
-  const humanEscalated = hasEvent('ESCALATED', 'HUMAN_TAKEOVER')
+  const intakeComplete = hasEvent('CHEF_CONFIRMED')
+  const safetyChecked = hasEvent('WINDOW_COMPUTED')
+  const partnerAccepted = hasEvent('OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED')
+  const offerSent = hasEvent('OFFER_SENT')
+  const pickupStarted = hasEvent('COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED')
+  const delivered = hasEvent('DELIVERY_CONFIRMED')
+  const compostPath = hasEvent('COMPOST_REQUESTED', 'COMPOST_CONFIRMED')
   const compostConfirmed = hasEvent('COMPOST_CONFIRMED')
+  const humanEscalated = job.status === 'HUMAN_TAKEOVER' || hasEvent('HUMAN_TAKEOVER')
   const rescueFinished = job.status === 'SEALED'
   const expiredDecisionPending = job.status === 'WINDOW_EXPIRED'
     && !job.events.some((event) => event.type === 'WINDOW_EXPIRED_DECISION')
+  const finalStepLabel = job.status === 'WINDOW_EXPIRED' ? 'Decision'
+    : job.status === 'HUMAN_TAKEOVER' ? 'Human review'
+      : compostPath ? 'Compost'
+        : delivered ? 'Record'
+          : job.status === 'PICKED_UP' ? 'Delivery' : 'Handover'
   const agentStatusSteps = [
-    { label: 'Recipients', icon: Users, done: recipientComplete, current: !recipientComplete, detail: recipientStarted ? 'Recipient options and offer activity are recorded.' : 'Waiting for recipient ranking.' },
-    { label: 'Plan', icon: Route, done: recipientComplete && planStarted, current: recipientComplete && !planStarted, detail: planStarted ? 'Plan and policy decisions are recorded.' : 'Waiting for recipient decisions.' },
-    { label: 'Codes', icon: KeyRound, done: Boolean(compostCredential?.code || recipientCredential?.code), current: (compostRequested || handoverReady) && !(compostCredential?.code || recipientCredential?.code), detail: compostCredential?.code ? `Compost code ${compostCredential.code} is ready for this scenario.` : recipientCredential?.code ? 'Pickup code is available for this handover.' : compostRequested ? 'Loading the compost collection code.' : handoverReady ? 'Loading the pickup code.' : 'A code appears when this scenario books a handover or compost collection.' },
-    { label: 'Alert human', icon: ShieldAlert, done: job.status === 'HUMAN_TAKEOVER', current: humanEscalated && job.status !== 'HUMAN_TAKEOVER', skipped: rescueFinished || compostRequested, detail: humanEscalated ? (job.status === 'HUMAN_TAKEOVER' ? 'Human takeover recorded.' : 'A human response is required.') : 'Only needed if the rescue is escalated.' },
-    { label: 'Compost request', icon: Recycle, done: compostConfirmed, current: compostRequested && !compostConfirmed, skipped: rescueFinished && !compostRequested, detail: compostConfirmed ? 'Compost collection confirmed.' : compostRequested ? 'Compost collection is scheduled.' : 'Used only if donation or handover cannot proceed.' },
+    { label: 'Intake', icon: ClipboardCheck, done: intakeComplete, current: job.status === 'DRAFT', detail: intakeComplete ? 'Food details were confirmed.' : 'Confirm the surplus food details.' },
+    { label: 'Safety', icon: ShieldAlert, done: safetyChecked, current: intakeComplete && !safetyChecked, detail: safetyChecked ? 'The food safety window was calculated.' : 'Calculate the safe pickup window.' },
+    {
+      label: 'Partner',
+      icon: Users,
+      done: partnerAccepted,
+      current: intakeComplete && safetyChecked && !partnerAccepted && !compostPath && !['WINDOW_EXPIRED', 'HUMAN_TAKEOVER', 'SEALED'].includes(job.status),
+      skipped: compostPath || ['WINDOW_EXPIRED', 'HUMAN_TAKEOVER', 'SEALED'].includes(job.status),
+      detail: partnerAccepted ? 'A recipient accepted the offer.' : compostPath ? 'Human-food donation was stopped; compost is the active route.' : offerSent ? 'Waiting for the current partner to respond.' : 'Find an eligible food bank or charity.',
+    },
+    {
+      label: 'Pickup',
+      icon: Truck,
+      done: pickupStarted,
+      current: job.status === 'ACCEPTED' && partnerAccepted,
+      skipped: compostPath || ['WINDOW_EXPIRED', 'HUMAN_TAKEOVER', 'SEALED'].includes(job.status),
+      detail: pickupStarted ? 'Pickup or collection is underway.' : job.status === 'ACCEPTED' ? 'Arrange collection with the accepted partner.' : 'Pickup follows partner acceptance.',
+    },
+    {
+      label: finalStepLabel,
+      icon: compostPath ? Recycle : delivered ? ClipboardCheck : humanEscalated ? ShieldAlert : Route,
+      done: rescueFinished || delivered || compostConfirmed,
+      current: ['PICKED_UP', 'COMPOST_REQUESTED', 'WINDOW_EXPIRED', 'HUMAN_TAKEOVER'].includes(job.status),
+      skipped: rescueFinished && !delivered && !compostConfirmed,
+      detail: delivered ? 'Delivery is confirmed.' : compostRequested ? 'Compost collection is requested.' : expiredDecisionPending ? 'Choose compost collection or close this rescue.' : humanEscalated ? 'A person is handling this rescue.' : 'Complete the handover and save the outcome.',
+    },
   ]
 
   const activityLabel = (event: JobEvent) => {
@@ -1807,11 +1831,11 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
               <h2><Users size={15} aria-hidden="true" />What the agent is doing</h2>
             </button>
           </div>
-          <ol className="agent-status-steps">
+          <ol aria-label="Rescue steps" className="agent-status-steps">
             {agentStatusSteps.map(({ label, icon: Icon, done, current, skipped, detail }) => {
               const state = done ? 'done' : skipped ? 'skipped' : current ? 'current' : 'waiting'
               return (
-                <li className={`agent-node-${state}`} key={label} title={detail}>
+                <li aria-current={current ? 'step' : undefined} className={`agent-node-${state}`} key={label} title={detail}>
                   <span className="agent-node-icon">{done ? <Check size={11} strokeWidth={2.75} /> : skipped ? '−' : <Icon size={14} />}</span>
                   <span>{label}</span>
                 </li>

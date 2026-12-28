@@ -166,9 +166,14 @@ export function describeQuickRescueFood(payload: { photo_name: string; content_t
 
 export function menuExtractionFailureMessage(model: { fallback: boolean; reason?: string }) {
   const diagnosis = model.reason ? ` Reader detail: ${model.reason}` : ''
-  const nextStep = model.fallback
-    ? 'For image menus, configure GEMINI_API_KEY or NVIDIA_API_KEY with NVIDIA_CHAT_MODEL and NVIDIA_VISION_MODEL in the backend environment.'
-    : 'Try a clearer image, a searchable PDF, or a CSV/text menu.'
+  const providerMissing = model.fallback && model.reason
+    ? model.reason.split(';').every((failure) => failure.toLowerCase().includes('not configured'))
+    : model.fallback
+  const nextStep = providerMissing
+    ? 'Configure a vision-capable AI provider in the backend environment, then try again.'
+    : model.fallback
+      ? 'The configured AI provider could not process this menu. Try again later or upload a clearer image, searchable PDF, or CSV/text menu.'
+      : 'Try a clearer image, a searchable PDF, or a CSV/text menu.'
   return `No menu items were extracted.${diagnosis} ${nextStep}`
 }
 

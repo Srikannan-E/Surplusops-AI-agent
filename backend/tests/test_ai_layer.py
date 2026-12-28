@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from app.ai.agent_loop import allowed_actions, run_agent_loop
 from app.ai.base import AIResult
 from app.ai.gemini import GeminiProvider
+from app.ai.nvidia import NVIDIAProvider
 from app.ai.router import AIRouter
 from app.domain import storage
 
@@ -96,6 +97,23 @@ class AIRouterTests(unittest.TestCase):
             result = provider._generate([{"text": "menu prompt"}], json_schema={"type": "object"})
         self.assertEqual(request.call_count, 2)
         self.assertEqual(result.content["items"][0]["name"], "Biryani")
+
+    def test_gemini_does_not_retry_timed_out_requests(self):
+        provider = GeminiProvider()
+        provider.api_key = "test-key"
+        with patch("app.ai.gemini.urllib.request.urlopen", side_effect=TimeoutError("timeout")) as request:
+            with self.assertRaises(TimeoutError):
+                provider._generate([{"text": "menu prompt"}])
+        self.assertEqual(request.call_count, 1)
+
+    def test_nvidia_does_not_retry_timed_out_requests(self):
+        provider = NVIDIAProvider()
+        provider.api_key = "test-key"
+        provider.timeout = 1
+        with patch("app.ai.nvidia.urllib.request.urlopen", side_effect=TimeoutError("timeout")) as request:
+            with self.assertRaises(TimeoutError):
+                provider._post({"model": "test-model"})
+        self.assertEqual(request.call_count, 1)
 
     def test_http_failure_summary_does_not_include_request_url(self):
         router = AIRouter()

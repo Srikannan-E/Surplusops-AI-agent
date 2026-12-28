@@ -728,12 +728,17 @@ def describe_food_from_quick_rescue_photo(
     except (binascii.Error, OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="Could not read this photo. Try a clear JPEG or PNG image.") from exc
     if model_info.get("fallback"):
+        reason = str(model_info.get("reason") or "")
+        failures = [failure.strip() for failure in reason.split(";") if failure.strip()]
+        if failures and all("not configured" in failure.lower() for failure in failures):
+            detail = "The photo was not analyzed because no vision-capable AI provider is configured. Configure one, or type or dictate the food details instead."
+        elif reason:
+            detail = f"The photo was not analyzed because the configured vision provider could not analyze it ({reason[:240]}). Try again later, or type or dictate the food details instead."
+        else:
+            detail = "The photo was not analyzed because the vision provider could not analyze it. Try again later, or type or dictate the food details instead."
         raise HTTPException(
             status_code=503,
-            detail=(
-                "The photo was not analyzed because no vision-capable AI provider is available. "
-                "Type or dictate the food details instead; the safety checks still apply."
-            ),
+            detail=f"{detail} The safety checks still apply.",
         )
     if not description:
         raise HTTPException(

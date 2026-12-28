@@ -75,8 +75,10 @@ class GeminiProvider:
                 if exc.code not in {429, 500, 502, 503, 504} or attempt == 2:
                     raise
                 time.sleep(0.5 * (2 ** attempt))
-            except (urllib.error.URLError, TimeoutError):
-                if attempt == 2:
+            except TimeoutError:
+                raise
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError) or attempt == 2:
                     raise
                 time.sleep(0.5 * (2 ** attempt))
         latency = int((time.monotonic() - started) * 1000)

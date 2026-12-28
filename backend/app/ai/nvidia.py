@@ -58,9 +58,11 @@ class NVIDIAProvider:
                 if exc.code not in {429, 500, 502, 503, 504} or attempt == 3:
                     raise
                 time.sleep(0.5 * (2 ** attempt))
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except TimeoutError:
+                raise
+            except urllib.error.URLError as exc:
                 last_error = exc
-                if attempt == 3:
+                if isinstance(exc.reason, TimeoutError) or attempt == 3:
                     raise
                 time.sleep(0.5 * (2 ** attempt))
         raise RuntimeError(str(last_error or "NVIDIA request failed"))

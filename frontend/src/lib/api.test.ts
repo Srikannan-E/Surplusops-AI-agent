@@ -99,7 +99,17 @@ describe('portal capability headers', () => {
     expect(menuExtractionFailureMessage({
       fallback: true,
       reason: 'gemini: not configured; nvidia: not configured',
-    })).toContain('GEMINI_API_KEY')
+    })).toContain('Configure a vision-capable AI provider')
+  })
+
+  it('distinguishes a provider timeout from missing provider configuration', () => {
+    const message = menuExtractionFailureMessage({
+      fallback: true,
+      reason: 'nvidia: request timed out; gemini: not configured',
+    })
+    expect(message).toContain('nvidia: request timed out')
+    expect(message).toContain('The configured AI provider could not process this menu')
+    expect(message).not.toContain('Configure a vision-capable AI provider')
   })
 
   it('suggests a clearer or searchable source when a live reader finds no menu items', () => {

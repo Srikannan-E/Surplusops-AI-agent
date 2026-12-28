@@ -541,16 +541,49 @@ class RescueWorkflowTests(unittest.TestCase):
         image_bytes = BytesIO()
         Image.new("RGB", (4, 4), color="white").save(image_bytes, format="JPEG")
         before = storage.list_events(active_job["batch_id"])
-        response = self.client.post("/api/intake/describe-food", json={
-            "photo_name": "quick-food.jpg",
-            "content_type": "image/jpeg",
-            "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
-        })
+        with patch("app.main.describe_quick_rescue_food", return_value=(
+            "",
+            {
+                "provider": "fallback",
+                "model": "deterministic",
+                "fallback": True,
+                "reason": "nvidia: not configured; gemini: not configured",
+            },
+        )):
+            response = self.client.post("/api/intake/describe-food", json={
+                "photo_name": "quick-food.jpg",
+                "content_type": "image/jpeg",
+                "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
+            })
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("not analyzed", response.json()["detail"])
-        self.assertIn("Type or dictate", response.json()["detail"])
+        self.assertIn("no vision-capable AI provider is configured", response.json()["detail"])
+        self.assertIn("type or dictate", response.json()["detail"].lower())
         self.assertEqual(storage.list_events(active_job["batch_id"]), before)
+
+    def test_quick_food_photo_timeout_reports_provider_unavailability(self):
+        image_bytes = BytesIO()
+        Image.new("RGB", (4, 4), color="white").save(image_bytes, format="JPEG")
+        with patch("app.main.describe_quick_rescue_food", return_value=(
+            "",
+            {
+                "provider": "fallback",
+                "model": "deterministic",
+                "fallback": True,
+                "reason": "nvidia: request timed out; gemini: not configured",
+            },
+        )):
+            response = self.client.post("/api/intake/describe-food", json={
+                "photo_name": "quick-food.jpg",
+                "content_type": "image/jpeg",
+                "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
+            })
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("configured vision provider could not analyze it", response.json()["detail"])
+        self.assertIn("nvidia: request timed out", response.json()["detail"])
+        self.assertNotIn("No vision-capable AI provider is configured", response.json()["detail"])
 
     def test_quick_food_photo_ai_endpoint_is_rate_limited_per_client(self):
         image_bytes = BytesIO()

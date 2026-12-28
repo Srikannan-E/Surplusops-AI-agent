@@ -31,6 +31,16 @@ Set these in Railway's service Variables. Do not put secret values in frontend v
 
 Generate the two secrets independently with a password manager or a cryptographically secure generator. Optional AI provider keys (`GEMINI_API_KEY`, `NVIDIA_API_KEY`) belong only in Railway Variables. The app starts without AI keys and uses deterministic fallbacks.
 
+Menu photos need a configured vision-capable AI provider: set `GEMINI_API_KEY`, or set `NVIDIA_API_KEY`, `NVIDIA_CHAT_MODEL`, and `NVIDIA_VISION_MODEL`. Text-based PDFs, DOCX, CSV, and text menus can use deterministic extraction without AI. Scanned PDFs have no selectable text and are not OCR'd; upload a clear menu image with a vision provider configured, or use a searchable PDF/CSV/text menu. If extraction returns no dishes, the upload screen displays the provider fallback detail and a suggested next step.
+
+### Photo and voice intake behavior
+
+- Event-based photo intake compresses images in the browser to JPEG (max 1280 px edge, quality 0.8) before sending them to the backend. The backend needs a configured vision provider for real image analysis. Without one, the app clearly labels its closed-set proposals as demo fallback, and the chef must still review dishes and confirm untouched-food and handling-history checks.
+- Quick rescue photos are sent to the configured vision provider only to suggest an editable food description. The image is not saved by SafiOps; never include people or personal information. If no provider is available or the image cannot be read, the screen explains that and leaves manual text/dictation available. Photo suggestions never satisfy safety confirmations.
+- AI endpoints are limited to 10 requests per client address per minute in each running service process. A 429 response asks the user to wait and retry.
+- Voice dictation uses the device browser's speech-recognition service; audio is not sent to SafiOps by this feature. HTTPS and microphone/speech permission are required, and some browsers require internet access for recognition. Typing is always available. The separate server-side transcription endpoint is not configured and returns an explicit unavailable response.
+- On the same computer, `http://localhost` is treated as a secure context by modern browsers. A phone opening the computer over a plain LAN address such as `http://192.168...` is not a secure context, so voice dictation and geolocation may be blocked. Use the deployed HTTPS site or an HTTPS development tunnel for phone testing. Desktop browsers can select image files; supported phones can open the camera from the photo controls.
+
 The public-demo safety banner is always shown. The configured admin token gates demo reset, story selection, clock changes, and `/api/demo/*` admin routes. Enter the token in Demo controls in each browser tab. Partner QR capabilities remain separate, scoped, signed links. Changing `PORTAL_CAPABILITY_SECRET` invalidates previously shared links; restore/reissue links for active rescues and redistribute them.
 
 ## 3. Check the deployment

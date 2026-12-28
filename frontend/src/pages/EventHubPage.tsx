@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { useNavigate } from 'react-router-dom'
 import { CalendarDays, Camera, MapPin, Pencil, Plus, Route, Trash2, Upload } from 'lucide-react'
 import { BrandMark } from '../components/BrandMark'
-import { createFoodEvent, deleteFoodEvent, extractEventMenu, getFoodEvents, updateFoodEvent } from '../lib/api'
+import { createFoodEvent, deleteFoodEvent, extractEventMenu, getFoodEvents, menuExtractionFailureMessage, updateFoodEvent } from '../lib/api'
+import { compressImageFile, getFileContentType } from '../lib/image'
 import { useJobSync } from '../lib/useJobSync'
 import type { EventMenuItem, FoodEvent } from '../types'
 import './JobConsole.css'
@@ -84,24 +85,27 @@ export function EventHubPage() {
     setError('')
     setNotice('')
     try {
-      const contentType = file.type || 'application/octet-stream'
+      const contentType = getFileContentType(file)
       const isText = contentType.startsWith('text/')
+      const uploadFile = !isText && contentType.startsWith('image/')
+        ? await compressImageFile(file)
+        : file
       const dataUrl = isText ? '' : await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result ?? ''))
-        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`))
-        reader.readAsDataURL(file)
+        reader.onerror = () => reject(new Error(`Could not read ${uploadFile.name}.`))
+        reader.readAsDataURL(uploadFile)
       })
       const result = await extractEventMenu({
         text: isText ? await file.text() : '',
         filename: file.name,
-        content_type: contentType,
+        content_type: isText ? contentType : uploadFile.type || contentType,
         file_base64: dataUrl.split(',')[1] ?? '',
       })
       setMenuItems(result.items)
       setMenuConfirmed(false)
       if (!draft.name) setDraft((current) => ({ ...current, name: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') }))
-      if (!result.items.length) setError('No menu items were extracted. The event can still be saved for a quick rescue.')
+      if (!result.items.length) setError(`${menuExtractionFailureMessage(result.model)} The event can still be saved for a quick rescue.`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not extract the menu.')
     } finally {
@@ -234,7 +238,7 @@ export function EventHubPage() {
           ? <p className="location-status">Weather location: {coordinates.latitude.toFixed(5)}, {coordinates.longitude.toFixed(5)}</p>
           : <p className="location-status">Pickup coordinates are required for live weather checks.</p>}
         <div className="event-menu-tools">
-          <div><strong>Menu</strong><small>Optional. Small events can use Quick rescue without a saved menu.</small></div>
+          <div><strong>Menu</strong><small>Optional. Food-only menu images go to the configured AI provider for draft extraction; SafiOps does not save the image.</small></div>
           <input ref={menuInput} accept=".csv,.pdf,.docx,image/*" className="visually-hidden" onChange={(event) => void extractMenu(event)} type="file" />
           <button className="simple-secondary" disabled={busy} onClick={() => menuInput.current?.click()} type="button"><Upload size={16} />{busy ? 'Reading…' : menuItems.length ? 'Replace menu' : 'Upload menu'}</button>
         </div>

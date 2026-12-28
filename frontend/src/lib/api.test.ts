@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildPortalShareHref, getLinkedJobId, portalCapabilityStorageKey, sendJobCommand } from './api'
+import {
+  buildPortalShareHref,
+  getLinkedJobId,
+  menuExtractionFailureMessage,
+  portalCapabilityStorageKey,
+  sendJobCommand,
+} from './api'
 
 function capability(batchId: string, scope: string) {
   const body = btoa(JSON.stringify({ batch_id: batchId, scope, expires_at: 4_102_444_800 }))
@@ -87,5 +93,16 @@ describe('portal capability headers', () => {
     expect(getLinkedJobId('?tab=collection&job=DEMO-123')).toBe('DEMO-123')
     expect(getLinkedJobId('?job=%20%20')).toBeNull()
     expect(getLinkedJobId('')).toBeNull()
+  })
+
+  it('explains fallback setup when menu extraction returns no items', () => {
+    expect(menuExtractionFailureMessage({
+      fallback: true,
+      reason: 'gemini: not configured; nvidia: not configured',
+    })).toContain('GEMINI_API_KEY')
+  })
+
+  it('suggests a clearer or searchable source when a live reader finds no menu items', () => {
+    expect(menuExtractionFailureMessage({ fallback: false })).toContain('searchable PDF')
   })
 })

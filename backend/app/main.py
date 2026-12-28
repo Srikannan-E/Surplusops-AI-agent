@@ -13,6 +13,8 @@ import base64
 import mimetypes
 import secrets
 import zipfile
+import time
+from collections import deque
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -39,6 +41,7 @@ from app.domain.models import (
     FoodEvent,
     EventAnalyzeRequest,
     MenuExtractRequest,
+    QuickFoodPhotoRequest,
     IntakeConfirmation,
     JobCommand,
     Reconcile,
@@ -87,6 +90,7 @@ from app.agent_tools import (
     PolicyBlocked,
     TOOL_REGISTRY,
     analyze_photo,
+    describe_quick_rescue_food,
     execute_tool,
     parse_menu,
     policy_gate,
@@ -117,6 +121,10 @@ app = FastAPI(
     description="Local simulation only. No partner or government APIs are called.",
 )
 _job_command_lock = threading.RLock()
+_AI_REQUEST_LIMIT_PER_MINUTE = 10
+_AI_REQUEST_WINDOW_SECONDS = 60
+_ai_request_timestamps: dict[str, deque[float]] = {}
+_ai_request_limit_lock = threading.Lock()
 STATIC_DIR = settings.static_dir
 if not STATIC_DIR.is_dir():
     STATIC_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -139,6 +147,28 @@ def _require_demo_admin_token(token: str | None) -> None:
     expected = settings.demo_admin_token
     if expected and (token is None or not secrets.compare_digest(token, expected)):
         raise HTTPException(status_code=401, detail="A valid demo admin token is required.")
+
+
+def _enforce_ai_request_limit(request: Request) -> None:
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _ai_request_limit_lock:
+        timestamps = _ai_request_timestamps.setdefault(client_ip, deque())
+        while timestamps and now - timestamps[0] >= _AI_REQUEST_WINDOW_SECONDS:
+            timestamps.popleft()
+        if len(timestamps) >= _AI_REQUEST_LIMIT_PER_MINUTE:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many AI requests from this connection. Wait a minute and try again.",
+            )
+        timestamps.append(now)
+        if len(_ai_request_timestamps) > 1024:
+            expired = [
+                ip for ip, entries in _ai_request_timestamps.items()
+                if not entries or now - entries[-1] >= _AI_REQUEST_WINDOW_SECONDS
+            ]
+            for ip in expired:
+                _ai_request_timestamps.pop(ip, None)
 
 
 @app.middleware("http")
@@ -286,14 +316,28 @@ def ai_health() -> dict[str, Any]:
 
 @app.post("/api/ai/transcribe")
 async def transcribe_audio(
+    http_request: Request,
     audio: UploadFile = File(...),
     language: str = "en",
 ) -> dict[str, Any]:
-    data = await audio.read()
+    _enforce_ai_request_limit(http_request)
+    if not audio.content_type or not audio.content_type.startswith("audio/"):
+        raise HTTPException(status_code=415, detail="Upload a supported audio file.")
+    data = await audio.read(10 * 1024 * 1024 + 1)
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio uploads must be 10 MB or smaller.")
     if not data:
         raise HTTPException(status_code=422, detail="Audio file is empty.")
     result = ai_router.transcribe(data, language=language)
     content = result.content if isinstance(result.content, dict) else {"text": str(result.content)}
+    if result.provider == "fallback" or not str(content.get("text", "")).strip():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Server-side speech transcription is not configured. Use browser voice dictation "
+                "on a secure page, or type the food details."
+            ),
+        )
     return {
         **content,
         "provider": result.provider,
@@ -350,7 +394,8 @@ def get_events_catalog() -> list[dict[str, Any]]:
 
 
 @app.post("/api/events/extract")
-def extract_event_menu(request: MenuExtractRequest) -> dict[str, Any]:
+def extract_event_menu(request: MenuExtractRequest, http_request: Request) -> dict[str, Any]:
+    _enforce_ai_request_limit(http_request)
     text = request.text
     content_type = request.content_type or mimetypes.guess_type(request.filename)[0] or "text/plain"
     if request.file_base64:
@@ -544,7 +589,8 @@ def select_food_event(event_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/events/{event_id}/analyze")
-def analyze_event_leftovers(event_id: str, request: EventAnalyzeRequest) -> dict[str, Any]:
+def analyze_event_leftovers(event_id: str, request: EventAnalyzeRequest, http_request: Request) -> dict[str, Any]:
+    _enforce_ai_request_limit(http_request)
     event = get_food_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
@@ -666,6 +712,38 @@ def analyze_event_leftovers(event_id: str, request: EventAnalyzeRequest) -> dict
         "approved_items": safely_approved,
         "compost_only": compost_only,
         "model": model_info,
+    }
+
+
+@app.post("/api/intake/describe-food")
+def describe_food_from_quick_rescue_photo(
+    request: QuickFoodPhotoRequest,
+    http_request: Request,
+) -> dict[str, Any]:
+    _enforce_ai_request_limit(http_request)
+    if request.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(status_code=415, detail="Use a JPEG, PNG, or WebP food photo.")
+    try:
+        description, model_info = describe_quick_rescue_food(request.photo_base64, request.content_type)
+    except (binascii.Error, OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Could not read this photo. Try a clear JPEG or PNG image.") from exc
+    if model_info.get("fallback"):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "The photo was not analyzed because no vision-capable AI provider is available. "
+                "Type or dictate the food details instead; the safety checks still apply."
+            ),
+        )
+    if not description:
+        raise HTTPException(
+            status_code=422,
+            detail="No clear food could be identified in the photo. Type or dictate the food details instead.",
+        )
+    return {
+        "description": description,
+        "provider": model_info["provider"],
+        "model": model_info["model"],
     }
 
 

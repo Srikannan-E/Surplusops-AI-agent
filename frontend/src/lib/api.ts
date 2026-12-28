@@ -157,6 +157,21 @@ export function extractEventMenu(payload: { text?: string; filename: string; con
   })
 }
 
+export function describeQuickRescueFood(payload: { photo_name: string; content_type: string; photo_base64: string }) {
+  return request<{ description: string; provider: string; model: string }>('/api/intake/describe-food', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function menuExtractionFailureMessage(model: { fallback: boolean; reason?: string }) {
+  const diagnosis = model.reason ? ` Reader detail: ${model.reason}` : ''
+  const nextStep = model.fallback
+    ? 'For image menus, configure GEMINI_API_KEY or NVIDIA_API_KEY with NVIDIA_CHAT_MODEL and NVIDIA_VISION_MODEL in the backend environment.'
+    : 'Try a clearer image, a searchable PDF, or a CSV/text menu.'
+  return `No menu items were extracted.${diagnosis} ${nextStep}`
+}
+
 export function createFoodEvent(payload: FoodEvent) {
   return request<FoodEvent>('/api/events', { method: 'POST', body: JSON.stringify(payload) })
 }

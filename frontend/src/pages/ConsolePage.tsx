@@ -7,12 +7,14 @@ import {
   KeyRound, ShieldAlert, Check, X, ShoppingBag,
 } from 'lucide-react'
 import {
-  analyzeEventLeftovers, createFoodEvent, deleteFoodEvent,
+  analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
   getApiBase, getFoodEvents, getJob, getAIHealth, getHotelRecord,
   buildPortalShareHref, getDemoAdminToken, getPublicBaseUrl, isDemoAdminTokenRequired,
-  portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey, saveDemoAdminToken, sendSurpriseUpdate, selectFoodEvent,
+  menuExtractionFailureMessage, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey,
+  saveDemoAdminToken, sendSurpriseUpdate, selectFoodEvent,
 } from '../lib/api'
+import { compressImageFile, getFileContentType } from '../lib/image'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, EventAnalysis, EventMenuItem, FoodEvent, HotelRecordData, JobEvent } from '../types'
 import './JobConsole.css'
@@ -29,7 +31,7 @@ type SpeechRecognitionLike = {
   lang: string
   interimResults: boolean
   onresult: ((event: { results: { [index: number]: { [index: number]: SpeechResult }; length: number } }) => void) | null
-  onerror: (() => void) | null
+  onerror: ((event: { error?: string }) => void) | null
   onend: (() => void) | null
   start: () => void
   stop: () => void
@@ -382,7 +384,7 @@ function StartView({ job }: { job: DemoJob }) {
   const [quickDetails, setQuickDetails] = useState({
     eventName: '', contact: '', pickupLocation: '', foodDescription: '', untouched: false, handlingKnown: false,
   })
-  const [quickPhotos, setQuickPhotos] = useState<File[]>([])
+  const [quickPhotoStatus, setQuickPhotoStatus] = useState('')
 
   useEffect(() => {
     let active = true
@@ -451,8 +453,9 @@ function StartView({ job }: { job: DemoJob }) {
       let completed = 0
       const results = await Promise.all(files.map(async (file, index) => {
         setAnalysisProgress(`Analyzing photo ${index + 1} of ${files.length}…`)
+        const compressed = await compressImageFile(file)
         const result = await analyzeEventLeftovers(selectedEvent.id, {
-          photo_name: file.name, photo_base64: await readFileBase64(file),
+          photo_name: file.name, photo_base64: await readFileBase64(compressed),
           voice_note: voiceNote.trim(), served_status: 'untouched',
         })
         completed += 1
@@ -498,6 +501,43 @@ function StartView({ job }: { job: DemoJob }) {
     await analyzePhotos(files)
   }
 
+  const chooseQuickPhotos = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    if (!files.length) return
+    if (files.length > 3) {
+      setFormError('Choose up to three food photos at a time.')
+      return
+    }
+
+    setBusy(true)
+    setFormError('')
+    setQuickPhotoStatus(`Preparing ${files.length} food photo${files.length === 1 ? '' : 's'}…`)
+    try {
+      const suggestions = await Promise.all(files.map(async (file) => {
+        const compressed = await compressImageFile(file)
+        const result = await describeQuickRescueFood({
+          photo_name: file.name,
+          content_type: compressed.type,
+          photo_base64: await readFileBase64(compressed),
+        })
+        return result.description
+      }))
+      const draft = suggestions.filter(Boolean).join('; ')
+      if (!draft) throw new Error('No food description was suggested. Type or dictate the food details instead.')
+      setQuickDetails((current) => ({
+        ...current,
+        foodDescription: [current.foodDescription.trim(), draft].filter(Boolean).join('; '),
+      }))
+      setQuickPhotoStatus('Photo suggestions added as an editable draft. Review them; photos are not saved by SafiOps.')
+    } catch (cause) {
+      setQuickPhotoStatus('')
+      setFormError(cause instanceof Error ? cause.message : 'Could not analyze the food photo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const startVoiceNote = (update: (value: string) => void = (value) => setVoiceNote((c) => `${c} ${value}`.trim())) => {
     if (!window.isSecureContext) {
       setFormError('Voice input needs a secure HTTPS page on this device.')
@@ -512,7 +552,15 @@ function StartView({ job }: { job: DemoJob }) {
     instance.lang = navigator.language || 'en'
     instance.interimResults = false
     instance.onresult = (e) => update(Array.from({ length: e.results.length }, (_, i) => e.results[i]?.[0]?.transcript ?? '').join(' '))
-    instance.onerror = () => { setListening(false); setFormError('Voice note was not captured.') }
+    instance.onerror = (event) => {
+      setListening(false)
+      const message = event.error === 'not-allowed' || event.error === 'service-not-allowed'
+        ? 'Allow microphone and speech recognition access in your browser, or type the food details.'
+        : event.error === 'network'
+          ? 'Browser speech recognition needs an internet connection. Type the food details instead.'
+          : 'Voice note was not captured. Type the food details instead.'
+      setFormError(message)
+    }
     instance.onend = () => setListening(false)
     recognition.current = instance
     setListening(true)
@@ -524,13 +572,15 @@ function StartView({ job }: { job: DemoJob }) {
     setBusy(true); setMenuError('')
     try {
       const extracted = await Promise.all(files.map(async (file) => {
-        const ext = file.name.split('.').pop()?.toLowerCase()
-        const contentType = file.type || (ext === 'pdf' ? 'application/pdf' : ext === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : ext === 'csv' ? 'text/csv' : 'application/octet-stream')
+        const contentType = getFileContentType(file)
         const isText = contentType.startsWith('text/')
+        const uploadFile = !isText && contentType.startsWith('image/')
+          ? await compressImageFile(file)
+          : file
         return extractEventMenu({
           text: isText ? `${await file.text()}\n${notes}` : notes,
-          filename: file.name, content_type: contentType,
-          file_base64: isText ? '' : await readFileBase64(file),
+          filename: file.name, content_type: isText ? contentType : uploadFile.type || contentType,
+          file_base64: isText ? '' : await readFileBase64(uploadFile),
         })
       }))
       const uniqueItems = new Map<string, EventMenuItem>()
@@ -542,7 +592,10 @@ function StartView({ job }: { job: DemoJob }) {
       setMenuItems(items); setMenuConfirmed(false)
       setMenuExtractionProvider([...new Set(extracted.map((r) => r.model.provider))].join(', '))
       setMenuExtractionFallback(extracted.some((r) => r.model.fallback))
-      if (!items.length) setMenuError('No dishes were found.')
+      if (!items.length) {
+        const detail = extracted.map((result) => result.model).find((model) => model.reason)
+        setMenuError(menuExtractionFailureMessage(detail ?? { fallback: extracted.some((result) => result.model.fallback) }))
+      }
     } catch (cause) {
       setMenuError(cause instanceof Error ? cause.message : 'Menu extraction failed.')
     } finally {
@@ -690,8 +743,7 @@ function StartView({ job }: { job: DemoJob }) {
     try {
       await command('CHEF_CONFIRMED', 'chef', {
         quick_rescue: true, dishes: [foodDescription.slice(0, 160)],
-        photo_name: quickPhotos.map((p) => p.name).join(', ') || 'quick-rescue-no-menu',
-        photo_names: quickPhotos.map((p) => p.name),
+        photo_name: 'quick-rescue',
         untouched_confirmed: quickDetails.untouched, handling_history_confirmed: quickDetails.handlingKnown,
         estimated_weight_kg: weight, event_name: quickDetails.eventName.trim(),
         venue_name: quickDetails.eventName.trim(), contact: quickDetails.contact.trim(),
@@ -833,6 +885,7 @@ function StartView({ job }: { job: DemoJob }) {
             <button className="simple-primary photo-button" disabled={busy} onClick={() => { setPendingEndOutcome('some_left'); photoInput.current?.click() }} type="button"><Camera size={18} />{busy ? 'Checking…' : 'Photo intake'}</button>
             <button className="simple-secondary" disabled={busy} onClick={() => { setPendingEndOutcome('not_sure'); photoInput.current?.click() }} type="button">Not sure — review photos</button>
           </div>
+          <p className="location-status">Use food-only photos. Photos are sent to the configured AI provider for draft suggestions and are not saved by SafiOps.</p>
           {analysisProgress && <p className="simple-processing-status" role="status"><span className="simple-processing-spinner" />{analysisProgress}</p>}
           <label className="leftover-note" htmlFor="voice-note">Short description (optional)<textarea id="voice-note" rows={2} value={voiceNote} onChange={(e) => setVoiceNote(e.target.value)} /></label>
           <label className="surplus-weight-field voice-weight-field">Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(e) => setSurplusWeightKg(e.target.value)} /></label>
@@ -847,6 +900,7 @@ function StartView({ job }: { job: DemoJob }) {
   const verifyView = analysis ? (
     <section className="simple-intake" aria-label="Verify detected food">
       <div className="simple-intake-title"><p className="simple-eyebrow">PHOTO CHECK</p><h1>{looksRight ? 'One safety check' : 'Does this look right?'}</h1></div>
+      {analysis.model.fallback && <p className="location-status" role="status">Demo fallback suggestions are not image recognition. Review the food yourself; the untouched and handling confirmations are still required.</p>}
       <div className="detected-food-list">
         {analysis.observations.filter((i) => i.detected).map((item) => (
           <div className="detected-food-item" key={item.menu_item}>
@@ -882,18 +936,25 @@ function StartView({ job }: { job: DemoJob }) {
         <button aria-label="Capture required pickup coordinates" className="simple-secondary" onClick={captureLocation} type="button"><MapPin size={16} />{pickupCoordinates ? 'Refresh device location' : 'Use device location'}</button>
         {pickupCoordinates && <p className="location-status" role="status">Coordinates captured · {pickupCoordinates.latitude.toFixed(5)}, {pickupCoordinates.longitude.toFixed(5)}</p>}
         <input ref={quickPhotoInput} accept="image/*" capture="environment" className="visually-hidden" multiple onChange={(e) => {
-          const files = Array.from(e.currentTarget.files ?? [])
-          setQuickPhotos((current) => [...current, ...files].slice(0, 3))
+          void chooseQuickPhotos(e)
         }} type="file" />
-        <button className="simple-secondary" onClick={() => quickPhotoInput.current?.click()} type="button"><Camera size={16} />Add food photo</button>
+        <button className="simple-secondary" disabled={busy} onClick={() => quickPhotoInput.current?.click()} type="button"><Camera size={16} />{busy ? 'Analyzing…' : 'Suggest food details from photo'}</button>
+        {quickPhotoStatus && <p className="location-status" role="status">{quickPhotoStatus}</p>}
         <label className="quick-food-description">Food details<textarea rows={2} value={quickDetails.foodDescription} onChange={(e) => setQuickDetails({ ...quickDetails, foodDescription: e.target.value })} /></label>
+        <button className="simple-secondary" disabled={busy} onClick={() => listening
+          ? recognition.current?.stop()
+          : startVoiceNote((value) => setQuickDetails((current) => ({
+            ...current,
+            foodDescription: `${current.foodDescription} ${value}`.trim(),
+          })))} type="button"><Mic size={16} />{listening ? 'Stop listening' : 'Speak food details'}</button>
+        <p className="location-status">Voice uses your browser speech service and needs HTTPS; typing remains available. Food photos go to the configured AI provider for editable drafts, not safety decisions.</p>
         <label>Approximate weight (kg)<input inputMode="decimal" min="0.1" step="0.1" type="number" value={surplusWeightKg} onChange={(e) => setSurplusWeightKg(e.target.value)} /></label>
       </div>
       <div className="quick-safety-checks">
         <label><input checked={quickDetails.untouched} onChange={(e) => setQuickDetails({ ...quickDetails, untouched: e.target.checked })} type="checkbox" />Untouched and never served</label>
         <label><input checked={quickDetails.handlingKnown} onChange={(e) => setQuickDetails({ ...quickDetails, handlingKnown: e.target.checked })} type="checkbox" />Handling and temperature history known</label>
       </div>
-      <button className="simple-primary" disabled={pending} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />Start rescue ladder</button>
+      <button className="simple-primary" disabled={pending || busy} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />Start rescue ladder</button>
       {formError && <p className="simple-error" role="alert">{formError}</p>}
     </section>
   )

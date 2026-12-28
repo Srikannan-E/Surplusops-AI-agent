@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 from typing import Any
 
@@ -57,15 +58,25 @@ def downscale_image(data_base64: str, mime_type: str, max_edge: int = 768) -> tu
     if not data_base64:
         return "", mime_type
     if Image is None:
-        return data_base64, mime_type
-    raw = base64.b64decode(data_base64)
-    image = Image.open(io.BytesIO(raw))
-    image.thumbnail((max_edge, max_edge))
-    if image.mode not in {"RGB", "L"}:
-        image = image.convert("RGB")
-    output = io.BytesIO()
-    output_mime = "image/jpeg"
-    image.save(output, format="JPEG", quality=76, optimize=True, progressive=True)
+        raise RuntimeError("Image processing is unavailable on this server.")
+    try:
+        raw = base64.b64decode(data_base64, validate=True)
+    except binascii.Error as exc:
+        raise ValueError("Photo data is not valid base64.") from exc
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError("Photo data must be 8 MB or smaller.")
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > 40_000_000:
+                raise ValueError("Photo dimensions are too large to process.")
+            image.thumbnail((max_edge, max_edge))
+            if image.mode not in {"RGB", "L"}:
+                image = image.convert("RGB")
+            output = io.BytesIO()
+            output_mime = "image/jpeg"
+            image.save(output, format="JPEG", quality=76, optimize=True, progressive=True)
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Photo dimensions are too large to process.") from exc
     return base64.b64encode(output.getvalue()).decode("ascii"), output_mime
 
 

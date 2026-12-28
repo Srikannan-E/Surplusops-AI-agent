@@ -1,9 +1,27 @@
+import base64
+import io
 import unittest
 
-from app.ai.perception import validate_and_merge_photos
+from PIL import Image
+
+from app.ai.perception import downscale_image, validate_and_merge_photos
 
 
 class PerceptionTests(unittest.TestCase):
+    def test_downscale_image_limits_dimensions_and_normalizes_output(self):
+        source = io.BytesIO()
+        Image.new("RGB", (1600, 900), color="white").save(source, format="PNG")
+
+        encoded, mime_type = downscale_image(base64.b64encode(source.getvalue()).decode("ascii"), "image/png")
+        resized = Image.open(io.BytesIO(base64.b64decode(encoded)))
+
+        self.assertEqual(mime_type, "image/jpeg")
+        self.assertEqual(resized.size, (768, 432))
+
+    def test_downscale_image_rejects_malformed_base64(self):
+        with self.assertRaisesRegex(ValueError, "valid base64"):
+            downscale_image("not-base64", "image/jpeg")
+
     def test_people_detected_rejects_photo(self):
         result = validate_and_merge_photos([{
             "observations": [],

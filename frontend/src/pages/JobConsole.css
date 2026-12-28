@@ -5074,6 +5074,14 @@ button:disabled {
   font: inherit;
 }
 
+.quick-rescue-fields input.visually-hidden {
+  position: absolute;
+  width: 1px;
+  min-height: 1px;
+  padding: 0;
+  border: 0;
+}
+
 .event-location-field { grid-column: 1; }
 .location-capture { align-self: end; justify-self: start; min-height: 40px; padding: 0 12px; font-size: 12px; }
 .event-menu-tools { justify-content: flex-start; padding-top: 14px; border-top: 1px solid #edf1ee; }

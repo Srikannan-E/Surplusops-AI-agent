@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, JobEvent } from '../types'
@@ -9,12 +9,14 @@ import { MemoryRouter } from 'react-router-dom'
 import { portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey } from '../lib/api'
 
 vi.mock('../lib/useJobSync', () => ({ useJobSync: vi.fn() }))
+vi.mock('../lib/image', () => ({ compressImageFile: vi.fn(async (file: File) => file) }))
 const apiMocks = vi.hoisted(() => ({
   getFoodEvents: vi.fn(),
   getJob: vi.fn(),
   selectFoodEvent: vi.fn(),
   analyzeEventLeftovers: vi.fn(),
   extractEventMenu: vi.fn(),
+  describeQuickRescueFood: vi.fn(),
   createFoodEvent: vi.fn(),
   deleteFoodEvent: vi.fn(),
   getRecipientHandoverDetails: vi.fn(),
@@ -191,6 +193,11 @@ describe('ConsolePage three-state presentation', () => {
       compost_only: [],
     }))
     apiMocks.selectFoodEvent.mockResolvedValue(makeJob({ event_id: demoEvent.id }))
+    apiMocks.describeQuickRescueFood.mockResolvedValue({
+      description: 'Three trays of vegetable biryani',
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+    })
     apiMocks.extractEventMenu.mockResolvedValue({
       items: [{
         id: 'draft-menu-1',
@@ -232,6 +239,9 @@ describe('ConsolePage three-state presentation', () => {
 
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
+    delete (window as Window & { SpeechRecognition?: unknown }).SpeechRecognition
+    Reflect.deleteProperty(window, 'isSecureContext')
     window.localStorage.removeItem(portalCapabilityStorageKey('DEMO-TEST-1'))
     window.history.replaceState({}, '', '/')
   })
@@ -926,7 +936,7 @@ describe('ConsolePage three-state presentation', () => {
     })))
   })
 
-  it('accepts voice/text food details and an image in a menu-free quick rescue', async () => {
+  it('turns quick-rescue photos into editable drafts without bypassing the safety confirmations', async () => {
     const job = makeJob()
     const command = vi.fn().mockResolvedValue(job)
     vi.mocked(useJobSync).mockReturnValue({
@@ -944,23 +954,82 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(await screen.findByLabelText('Event and venue'), { target: { value: 'Small gathering · Community hall' } })
     fireEvent.change(screen.getByLabelText('PIC contact'), { target: { value: 'PIC · +971 50 000 0000' } })
     fireEvent.change(screen.getByLabelText('Pickup address'), { target: { value: 'Service entrance' } })
-    fireEvent.change(screen.getByLabelText('Food details'), { target: { value: 'Three untouched trays of biryani' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' }), { target: { value: '12' } })
     fireEvent.click(screen.getByRole('button', { name: 'Capture required pickup coordinates' }))
-    fireEvent.click(screen.getByLabelText('Untouched and never served'))
-    fireEvent.click(screen.getByLabelText('Handling and temperature history known'))
     const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][capture="environment"]')
     if (!photoInput) throw new Error('Quick-rescue image input was not rendered.')
     fireEvent.change(photoInput, { target: { files: [new File(['food'], 'surplus.jpg', { type: 'image/jpeg' })] } })
+    await waitFor(() => expect(apiMocks.describeQuickRescueFood).toHaveBeenCalledWith(expect.objectContaining({
+      photo_name: 'surplus.jpg',
+      content_type: 'image/jpeg',
+    })))
+    await waitFor(() => expect((screen.getByLabelText('Food details') as HTMLTextAreaElement).value)
+      .toBe('Three trays of vegetable biryani'))
+    expect((screen.getByLabelText('Untouched and never served') as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByLabelText('Handling and temperature history known') as HTMLInputElement).checked).toBe(false)
+    fireEvent.change(screen.getByLabelText('Food details'), { target: { value: 'Three untouched trays of biryani' } })
+    fireEvent.click(screen.getByLabelText('Untouched and never served'))
+    fireEvent.click(screen.getByLabelText('Handling and temperature history known'))
     fireEvent.click(screen.getByRole('button', { name: 'Start rescue ladder' }))
 
     await waitFor(() => expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', expect.objectContaining({
       quick_rescue: true,
       dishes: ['Three untouched trays of biryani'],
-      photo_names: ['surplus.jpg'],
+      photo_name: 'quick-rescue',
       food_description: 'Three untouched trays of biryani',
       pickup_location: 'Service entrance',
     })))
+  })
+
+  it('keeps quick-rescue food details editable when vision analysis is unavailable', async () => {
+    apiMocks.describeQuickRescueFood.mockRejectedValueOnce(new Error(
+      'The photo was not analyzed because no vision-capable AI provider is available.',
+    ))
+    window.history.replaceState({}, '', '/intake?quick=1')
+    render(<ConsolePage />)
+    const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][capture="environment"]')
+    if (!photoInput) throw new Error('Quick-rescue image input was not rendered.')
+    fireEvent.change(photoInput, { target: { files: [new File(['food'], 'surplus.jpg', { type: 'image/jpeg' })] } })
+
+    expect((await screen.findByRole('alert')).textContent).toContain('not analyzed')
+    fireEvent.change(screen.getByLabelText('Food details'), { target: { value: 'Vegetable biryani' } })
+    expect((screen.getByLabelText('Food details') as HTMLTextAreaElement).value).toBe('Vegetable biryani')
+  })
+
+  it('adds browser voice dictation to quick-rescue food details', async () => {
+    type Recognition = {
+      lang: string
+      interimResults: boolean
+      onresult: ((event: { results: { [index: number]: { [index: number]: { transcript: string } }; length: number } }) => void) | null
+      onerror: ((event: { error?: string }) => void) | null
+      onend: (() => void) | null
+      start: ReturnType<typeof vi.fn>
+      stop: ReturnType<typeof vi.fn>
+    }
+    const speech: Recognition = {
+      lang: '',
+      interimResults: false,
+      onresult: null,
+      onerror: null,
+      onend: null,
+      start: vi.fn(),
+      stop: vi.fn(),
+    }
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+    Object.defineProperty(window, 'SpeechRecognition', {
+      configurable: true,
+      value: function () { return speech },
+    })
+    window.history.replaceState({}, '', '/intake?quick=1')
+    render(<ConsolePage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Speak food details' }))
+    act(() => speech.onresult?.({
+      results: { 0: { 0: { transcript: 'Three trays of biryani' } }, length: 1 },
+    }))
+
+    expect((screen.getByLabelText('Food details') as HTMLTextAreaElement).value)
+      .toBe('Three trays of biryani')
   })
 
   it('requires the untouched-food safety confirmation before starting a photo rescue', async () => {

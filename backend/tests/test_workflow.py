@@ -1,3 +1,4 @@
+import base64
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -5,10 +6,12 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 from app.domain import storage
 from app.domain.capabilities import create_portal_capabilities
 from app.domain.models import RescueRunRequest
-from app.agent_tools import PolicyBlocked, execute_tool, policy_gate
+from app.agent_tools import PolicyBlocked, execute_tool, parse_menu, policy_gate
 from app.ai.router import ai_router
 from app.ai.judgement import PartnerReply, SurpriseUpdate
 from app.graph.workflow import run_rescue
@@ -33,6 +36,8 @@ class RescueWorkflowTests(unittest.TestCase):
         cls.temp_dir.cleanup()
 
     def setUp(self):
+        with main_app._ai_request_limit_lock:
+            main_app._ai_request_timestamps.clear()
         with storage._connect() as connection:
             connection.execute("DELETE FROM portal_records")
             connection.execute("DELETE FROM simulation_events")
@@ -531,6 +536,99 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(job["token_usage"]["calls"], 1)
         self.assertTrue(any(event["type"] == "FALLBACK" for event in job["events"]))
 
+    def test_quick_food_photo_fails_clearly_without_vision_provider(self):
+        active_job = self.client.get("/api/jobs/active").json()
+        image_bytes = BytesIO()
+        Image.new("RGB", (4, 4), color="white").save(image_bytes, format="JPEG")
+        before = storage.list_events(active_job["batch_id"])
+        response = self.client.post("/api/intake/describe-food", json={
+            "photo_name": "quick-food.jpg",
+            "content_type": "image/jpeg",
+            "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
+        })
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("not analyzed", response.json()["detail"])
+        self.assertIn("Type or dictate", response.json()["detail"])
+        self.assertEqual(storage.list_events(active_job["batch_id"]), before)
+
+    def test_quick_food_photo_ai_endpoint_is_rate_limited_per_client(self):
+        image_bytes = BytesIO()
+        Image.new("RGB", (4, 4), color="white").save(image_bytes, format="JPEG")
+        payload = {
+            "photo_name": "quick-food.jpg",
+            "content_type": "image/jpeg",
+            "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
+        }
+
+        for _ in range(main_app._AI_REQUEST_LIMIT_PER_MINUTE):
+            self.assertEqual(self.client.post("/api/intake/describe-food", json=payload).status_code, 503)
+        limited = self.client.post("/api/intake/describe-food", json=payload)
+
+        self.assertEqual(limited.status_code, 429)
+        self.assertIn("Wait a minute", limited.json()["detail"])
+
+    def test_quick_food_photo_returns_only_reviewable_text_when_vision_succeeds(self):
+        image_bytes = BytesIO()
+        Image.new("RGB", (4, 4), color="white").save(image_bytes, format="JPEG")
+        payload = {
+            "photo_name": "quick-food.jpg",
+            "content_type": "image/jpeg",
+            "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
+        }
+        with patch("app.main.describe_quick_rescue_food", return_value=(
+            "A tray of vegetable biryani",
+            {"provider": "gemini", "model": "gemini-test", "fallback": False},
+        )):
+            response = self.client.post("/api/intake/describe-food", json=payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "description": "A tray of vegetable biryani",
+            "provider": "gemini",
+            "model": "gemini-test",
+        })
+
+    def test_quick_food_photo_does_not_create_food_details_when_no_food_is_visible(self):
+        image_bytes = BytesIO()
+        Image.new("RGB", (4, 4), color="white").save(image_bytes, format="JPEG")
+        with patch("app.main.describe_quick_rescue_food", return_value=(
+            "",
+            {"provider": "gemini", "model": "gemini-test", "fallback": False},
+        )):
+            response = self.client.post("/api/intake/describe-food", json={
+                "photo_name": "empty-counter.jpg",
+                "content_type": "image/jpeg",
+                "photo_base64": base64.b64encode(image_bytes.getvalue()).decode("ascii"),
+            })
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("No clear food", response.json()["detail"])
+
+    def test_quick_food_photo_rejects_non_image_and_corrupt_uploads(self):
+        wrong_type = self.client.post("/api/intake/describe-food", json={
+            "photo_name": "food.txt",
+            "content_type": "text/plain",
+            "photo_base64": "Zm9vZA==",
+        })
+        self.assertEqual(wrong_type.status_code, 415)
+
+        corrupt = self.client.post("/api/intake/describe-food", json={
+            "photo_name": "food.jpg",
+            "content_type": "image/jpeg",
+            "photo_base64": "Zm9vZA==",
+        })
+        self.assertEqual(corrupt.status_code, 422)
+
+    def test_server_transcription_endpoint_does_not_return_empty_fallback_as_success(self):
+        response = self.client.post(
+            "/api/ai/transcribe",
+            files={"audio": ("voice.wav", b"sample audio", "audio/wav")},
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("browser voice dictation", response.json()["detail"])
+
     def test_heads_up_and_nothing_left_release_slot_and_seal_record(self):
         _seed_demo_event()
         event = next(item for item in self.client.get("/api/events").json() if item["id"] == "event-demo-banquet")
@@ -853,6 +951,19 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 200)
         self.assertEqual(selected.json()["pickup_location"], "North loading bay")
         self.assertEqual(selected.json()["pickup_location_coordinates"], {"latitude": 25.2048, "longitude": 55.2708})
+
+    def test_scanned_menu_document_returns_actionable_fallback_without_ai(self):
+        items, model = parse_menu(
+            "",
+            filename="scanned-menu.pdf",
+            content_type="application/pdf",
+            file_base64="c2Nhbm5lZC1wZGY=",
+        )
+
+        self.assertEqual(items, [])
+        self.assertTrue(model["fallback"])
+        self.assertIn("No selectable text", model["reason"])
+        self.assertIn("searchable PDF", model["reason"])
 
     def test_event_menu_can_be_deleted_only_when_unused(self):
         event = {

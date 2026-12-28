@@ -119,6 +119,12 @@ class EventAnalyzeRequest(StrictModel):
     served_status: Literal["untouched", "some_served", "unknown"] = "unknown"
 
 
+class QuickFoodPhotoRequest(StrictModel):
+    photo_name: str = Field(min_length=1, max_length=200)
+    content_type: str = Field(min_length=1, max_length=120)
+    photo_base64: str = Field(min_length=1, max_length=12000000)
+
+
 class ReloopRequest(StrictModel):
     venue_name: str = Field(min_length=2, max_length=120)
     waste_stream: Literal["food_organics", "packaging", "mixed_organics"]

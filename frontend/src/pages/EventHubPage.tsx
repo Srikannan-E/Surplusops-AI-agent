@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { useNavigate } from 'react-router-dom'
 import { CalendarDays, Camera, MapPin, Pencil, Plus, Route, Trash2, Upload } from 'lucide-react'
 import { BrandMark } from '../components/BrandMark'
-import { createFoodEvent, deleteFoodEvent, extractEventMenu, getFoodEvents, menuExtractionFailureMessage, updateFoodEvent } from '../lib/api'
+import { createDemoJob, createFoodEvent, deleteFoodEvent, extractEventMenu, getFoodEvents, menuExtractionFailureMessage, setSessionDemoJobId, updateFoodEvent } from '../lib/api'
 import { compressImageFile, getFileContentType } from '../lib/image'
 import { useJobSync } from '../lib/useJobSync'
 import type { EventMenuItem, FoodEvent } from '../types'
@@ -21,7 +21,7 @@ function emptyDraft(): EventDraft {
 
 export function EventHubPage() {
   const navigate = useNavigate()
-  const { job, command } = useJobSync()
+  const { job } = useJobSync()
   const menuInput = useRef<HTMLInputElement>(null)
   const [events, setEvents] = useState<FoodEvent[]>([])
   const [editing, setEditing] = useState<FoodEvent | null>(null)
@@ -115,7 +115,7 @@ export function EventHubPage() {
 
   const captureLocation = () => {
     if (!navigator.geolocation) {
-      setLocationStatus('Device location is unavailable; enter the pickup address manually.')
+      setLocationStatus('This browser does not provide device location. Enable Location Services and retry; event coordinates are required for weather checks.')
       return
     }
     setLocationStatus('Requesting location permission…')
@@ -124,7 +124,14 @@ export function EventHubPage() {
         setCoordinates({ latitude: coords.latitude, longitude: coords.longitude })
         setLocationStatus('Coordinates captured. Enter or confirm the pickup address.')
       },
-      () => setLocationStatus('Location permission was unavailable; enter the pickup address manually.'),
+      (error) => {
+        const detail = error.code === error.PERMISSION_DENIED
+          ? 'Location permission is denied or Location Services are off.'
+          : error.code === error.POSITION_UNAVAILABLE
+            ? 'The device could not determine its location.'
+            : 'The location request timed out.'
+        setLocationStatus(`${detail} Turn on Location Services, allow this browser to use location, then tap Use device location again. Event coordinates are required for weather checks.`)
+      },
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
     )
   }
@@ -190,17 +197,15 @@ export function EventHubPage() {
       setError('The active rescue is still loading. Try again in a moment.')
       return
     }
-    if (job.status !== 'DRAFT' && job.status !== 'SEALED') {
-      setError('A rescue is already in progress. Resume it before starting another intake.')
-      return
-    }
     if (event && (event.location_latitude == null || event.location_longitude == null)) {
       setError(`Add pickup coordinates to ${event.name} before starting a rescue so live weather can be checked.`)
       return
     }
     try {
-      if (job.status === 'SEALED') await command('JOB_RESET', 'organiser')
+      const targetJob = job.status === 'DRAFT' ? job : await createDemoJob()
+      if (targetJob.batch_id !== job.batch_id) setSessionDemoJobId(targetJob.batch_id)
       const query = new URLSearchParams()
+      query.set('job', targetJob.batch_id)
       if (quick) query.set('quick', '1')
       if (event) query.set('event_id', event.id)
       navigate(`/intake?${query.toString()}`)
@@ -223,7 +228,7 @@ export function EventHubPage() {
       </div>
       {error && <p className="simple-error" role="alert">{error}</p>}
       {notice && <p className="result-banner" role="status">{notice}</p>}
-      {rescueInProgress && <div className="active-rescue-banner"><span><strong>Rescue in progress</strong><small>{job?.event_name} · {job?.status.replaceAll('_', ' ').toLowerCase()}</small></span><button className="simple-primary" onClick={() => navigate('/intake')} type="button">Resume rescue</button></div>}
+      {rescueInProgress && <div className="active-rescue-banner"><span><strong>Your rescue is in progress</strong><small>{job?.event_name} · {job?.status.replaceAll('_', ' ').toLowerCase()}. New starts create a separate rescue for this browser.</small></span><button className="simple-primary" onClick={() => navigate(`/intake?job=${encodeURIComponent(job?.batch_id ?? '')}`)} type="button">Resume rescue</button></div>}
       {showForm ? <form className="event-edit-form" onSubmit={(event) => void saveEvent(event)}>
         <div className="event-edit-header"><h2>{editing ? 'Edit event' : 'New event'}</h2><button className="simple-secondary" onClick={() => setShowForm(false)} type="button">Cancel</button></div>
         <div className="event-edit-grid">
@@ -233,7 +238,7 @@ export function EventHubPage() {
           <label className="event-location-field">Pickup address<input required value={draft.pickup_location} onChange={(event) => setDraft({ ...draft, pickup_location: event.target.value })} placeholder="Building, entrance, loading bay" /></label>
           <button aria-label="Capture required pickup coordinates" className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />{coordinates ? 'Refresh device location' : 'Use device location'}</button>
         </div>
-        {locationStatus && <p className="location-status" role="status">{locationStatus}</p>}
+        {locationStatus && <p className="location-status" role={/denied|turned off|could not|unavailable|timed out|does not provide/i.test(locationStatus) ? 'alert' : 'status'}>{locationStatus}</p>}
         {coordinates
           ? <p className="location-status">Weather location: {coordinates.latitude.toFixed(5)}, {coordinates.longitude.toFixed(5)}</p>
           : <p className="location-status">Pickup coordinates are required for live weather checks.</p>}

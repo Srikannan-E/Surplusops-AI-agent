@@ -82,6 +82,215 @@ class RescueWorkflowTests(unittest.TestCase):
                 401,
             )
 
+    def test_judges_can_create_independent_rescue_jobs(self):
+        with patch.object(main_app.settings, "demo_admin_token", None):
+            first = self.client.post("/api/jobs")
+            second = self.client.post("/api/jobs")
+            self.assertEqual(first.status_code, 201)
+            self.assertEqual(second.status_code, 201)
+
+            first_job = first.json()
+            second_job = second.json()
+            self.assertNotEqual(first_job["batch_id"], second_job["batch_id"])
+            update = self.client.post(
+                f"/api/jobs/{first_job['batch_id']}/commands",
+                json={
+                    "type": "SCENARIO_SELECTED",
+                    "actor": "organiser",
+                    "payload": {"scenario": "nobody_accepts"},
+                    "idempotency_key": "isolated-job-command",
+                },
+            )
+
+        self.assertEqual(update.status_code, 200, update.text)
+        self.assertEqual(self.client.get(f"/api/jobs/{first_job['batch_id']}").json()["scenario"], "nobody_accepts")
+        self.assertEqual(self.client.get(f"/api/jobs/{second_job['batch_id']}").json()["scenario"], "happy_path")
+
+    def test_selecting_event_is_scoped_to_the_requested_rescue(self):
+        _seed_demo_event()
+        first = self.client.post("/api/jobs").json()
+        second = self.client.post("/api/jobs").json()
+
+        selected = self.client.post(
+            f"/api/events/event-demo-banquet/select",
+            params={"batch_id": first["batch_id"]},
+        )
+
+        self.assertEqual(selected.status_code, 200, selected.text)
+        self.assertEqual(self.client.get(f"/api/jobs/{first['batch_id']}").json()["event_id"], "event-demo-banquet")
+        self.assertEqual(self.client.get(f"/api/jobs/{second['batch_id']}").json()["event_id"], "")
+
+    def test_charity_handover_credentials_require_the_matching_portal_capability(self):
+        job = self.client.post("/api/jobs").json()
+        job.update({
+            "status": "ACCEPTED",
+            "selected_recipient": "registered-charity",
+            "current_tier": 2,
+        })
+        storage.save_job(job["batch_id"], job)
+
+        unauthorized = self.client.get(f"/api/jobs/{job['batch_id']}/handover-credentials")
+        capabilities = create_portal_capabilities(job["batch_id"])
+        authorized = self.client.get(
+            f"/api/jobs/{job['batch_id']}/handover-credentials",
+            headers={"Authorization": f"Bearer {capabilities['charity']}"},
+        )
+
+        self.assertEqual(unauthorized.status_code, 403)
+        self.assertEqual(authorized.status_code, 200, authorized.text)
+        self.assertEqual(len(authorized.json()["pickup_code"]), 8)
+
+    def test_rescue_agent_answers_context_questions_and_ignores_off_topic_requests(self):
+        job = self.client.post("/api/jobs").json()
+        capabilities = create_portal_capabilities(job["batch_id"])
+        url = f"/api/jobs/{job['batch_id']}/surprise-updates"
+        headers = {"Authorization": f"Bearer {capabilities['organiser']}"}
+
+        location = self.client.post(
+            url,
+            json={"actor": "organiser", "text": "Where is the pickup location for this rescue?"},
+            headers=headers,
+        )
+        off_topic = self.client.post(
+            url,
+            json={"actor": "organiser", "text": "Can you write a poem about dinosaurs?"},
+            headers=headers,
+        )
+
+        self.assertEqual(location.status_code, 200, location.text)
+        self.assertIn("Business Bay", location.json()["reply"])
+        self.assertEqual(location.json()["decision"]["chosen_action"], "answer")
+        self.assertEqual(off_topic.status_code, 200, off_topic.text)
+        self.assertIn("only help with this active rescue", off_topic.json()["reply"])
+        self.assertEqual(off_topic.json()["decision"]["chosen_action"], "ignore")
+        self.assertEqual(self.client.get(f"/api/jobs/{job['batch_id']}").json()["status"], "DRAFT")
+
+    def test_food_bank_can_withdraw_acceptance_and_replan_to_charity_when_safe(self):
+        job = self.client.post("/api/jobs").json()
+        job.update({
+            "status": "ACCEPTED",
+            "current_tier": 1,
+            "selected_recipient": "uae-food-bank",
+            "untouched_confirmed": True,
+            "handling_history_confirmed": True,
+            "estimated_weight_kg": 20,
+            "remaining_safe_seconds": 3600,
+            "clock_anchor": datetime.now(timezone.utc).isoformat(),
+            "external_tracking": [{
+                "service": "logistics",
+                "name": "Simulated logistics partner",
+                "status": "accepted",
+                "destination_location": "UAE Food Bank hub (simulated)",
+            }],
+        })
+        storage.save_job(job["batch_id"], job)
+        capabilities = create_portal_capabilities(job["batch_id"])
+
+        response = self.client.post(
+            f"/api/jobs/{job['batch_id']}/surprise-updates",
+            json={"actor": "food_bank", "text": "We can no longer accept this offer."},
+            headers={"Authorization": f"Bearer {capabilities['food_bank']}"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()["job"]
+        self.assertEqual(updated["status"], "OFFERING")
+        self.assertEqual(updated["current_tier"], 2)
+        self.assertTrue(any(event["type"] == "RESCUE_PLAN_CANCELLED" for event in updated["events"]))
+        self.assertEqual(
+            next(item for item in updated["external_tracking"] if item["service"] == "logistics")["status"],
+            "requested",
+        )
+        self.assertIn("notified", response.json()["reply"])
+
+    def test_charity_withdrawal_cancels_the_accepted_plan_and_requests_compost(self):
+        job = self.client.post("/api/jobs").json()
+        job.update({
+            "status": "ACCEPTED",
+            "current_tier": 2,
+            "selected_recipient": "registered-charity",
+            "remaining_safe_seconds": 1200,
+            "clock_anchor": datetime.now(timezone.utc).isoformat(),
+            "external_tracking": [
+                {
+                    "service": "charity",
+                    "name": "Registered charity (simulated)",
+                    "status": "accepted",
+                    "destination_location": "Charity hub",
+                },
+                {
+                    "service": "logistics",
+                    "name": "Simulated logistics partner",
+                    "status": "accepted",
+                    "destination_location": "Charity hub",
+                },
+            ],
+        })
+        storage.save_job(job["batch_id"], job)
+        capabilities = create_portal_capabilities(job["batch_id"])
+
+        response = self.client.post(
+            f"/api/jobs/{job['batch_id']}/surprise-updates",
+            json={"actor": "charity", "text": "We can no longer collect this offer."},
+            headers={"Authorization": f"Bearer {capabilities['charity']}"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()["job"]
+        self.assertEqual(updated["status"], "COMPOST_REQUESTED")
+        self.assertTrue(updated["cancelled"])
+        self.assertTrue(any(event["type"] == "RESCUE_PLAN_CANCELLED" for event in updated["events"]))
+        self.assertEqual(
+            next(item for item in updated["external_tracking"] if item["service"] == "logistics")["status"],
+            "cancelled",
+        )
+        self.assertTrue(any(record["status"] == "SIMULATED_CANCELLED" for record in storage.list_records("collecteroo")))
+        self.assertIn("compost fallback", response.json()["reply"])
+
+    def test_safe_driver_delay_updates_pickup_estimate_for_job_and_logistics(self):
+        job = self.client.post("/api/jobs").json()
+        initial_estimate = (datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat()
+        job.update({
+            "status": "OFFERING",
+            "remaining_safe_seconds": 3600,
+            "clock_anchor": datetime.now(timezone.utc).isoformat(),
+            "estimated_pickup_at": initial_estimate,
+            "external_tracking": [{
+                "service": "logistics",
+                "name": "Simulated logistics partner",
+                "status": "requested",
+                "destination_location": "Recipient hub",
+                "estimated_pickup_at": initial_estimate,
+            }],
+        })
+        storage.save_job(job["batch_id"], job)
+        capabilities = create_portal_capabilities(job["batch_id"])
+
+        def select_shift(actions, *_args, **_kwargs):
+            return (
+                next(action for action in actions if action["id"] == "shift_pickup_window"),
+                {"provider": "test", "model": "fixture", "rationale": "The delay fits the remaining safe window."},
+            )
+
+        with patch("app.main.classify_update", return_value=(
+            SurpriseUpdate(type="vehicle_delay", minutes=15),
+            {"provider": "test", "model": "fixture", "fallback": False},
+        )), patch("app.main.choose_allowed_action", side_effect=select_shift):
+            response = self.client.post(
+                f"/api/jobs/{job['batch_id']}/surprise-updates",
+                json={"actor": "driver", "text": "The vehicle is delayed by 15 minutes."},
+                headers={"Authorization": f"Bearer {capabilities['driver']}"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()["job"]
+        expected_estimate = datetime.fromisoformat(initial_estimate) + timedelta(minutes=15)
+        actual_estimate = datetime.fromisoformat(updated["estimated_pickup_at"])
+        self.assertAlmostEqual((actual_estimate - expected_estimate).total_seconds(), 0, delta=1)
+        logistics = next(item for item in updated["external_tracking"] if item["service"] == "logistics")
+        self.assertEqual(logistics["estimated_pickup_at"], updated["estimated_pickup_at"])
+        self.assertTrue(response.json()["decision"]["action_applied"])
+        self.assertIn("updated the simulated pickup estimate", response.json()["reply"])
     def test_spa_fallback_and_hashed_asset_cache_headers(self):
         with tempfile.TemporaryDirectory() as static_dir:
             root = Path(static_dir)
@@ -1704,7 +1913,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(storage.list_records("uae-food-bank"), [])
         self.assertEqual(len(storage.list_records("reloop")), 1)
 
-    def test_job_reset_keeps_one_active_snapshot_and_wrong_actor_is_rejected(self):
+    def test_job_reset_preserves_concurrent_rescue_snapshots_and_wrong_actor_is_rejected(self):
         first = self.client.get("/api/jobs/active").json()
         rejected = self.job_command(first["batch_id"], "bad-actor-key-01", "CHEF_CONFIRMED", "recipient", {
             "dishes": ["Biryani"],
@@ -1720,7 +1929,7 @@ class RescueWorkflowTests(unittest.TestCase):
             active_count = connection.execute(
                 "SELECT COUNT(*) FROM demo_jobs WHERE active = 1"
             ).fetchone()[0]
-        self.assertEqual(active_count, 1)
+        self.assertGreaterEqual(active_count, 2)
 
 
 class AllocationTests(unittest.TestCase):

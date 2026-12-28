@@ -5,6 +5,7 @@ import type { DemoJob, JobEvent } from '../types'
 import { ConsolePage } from './ConsolePage'
 import { CharityPortalPage, ComposterPortalPage, DriverPortalPage, FoodBankPortalPage, RecipientPortalPage } from './Portals'
 import { EventHubPage } from './EventHubPage'
+import { ChefIntakePage } from './ChefIntakePage'
 import { MemoryRouter } from 'react-router-dom'
 import { portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey } from '../lib/api'
 
@@ -346,6 +347,19 @@ describe('ConsolePage three-state presentation', () => {
       .getByText(/^\d{2}:\d{2}$/)).toBeTruthy()
   })
 
+  it('shows the driver pickup code in the accepted charity portal', async () => {
+    apiMocks.getRecipientHandoverDetails.mockResolvedValue({ pickup_code: '87654321', delivery_pin: '123456' })
+    setJob(makeJob({
+      status: 'ACCEPTED',
+      current_tier: 2,
+      selected_recipient: 'registered-charity',
+    }))
+    render(<CharityPortalPage />)
+
+    expect(await screen.findByLabelText('Pickup code for driver')).toBeTruthy()
+    expect(await screen.findByText('87654321')).toBeTruthy()
+  })
+
   it('submits partner replies separately from the surprise-update inbox', async () => {
     const job = makeJob({ status: 'OFFERING', current_tier: 1 })
     setJob(job)
@@ -354,7 +368,7 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(screen.queryByText('Report an operational update')).toBeNull()
     expect(screen.getByRole('region', { name: 'Send update to agent' })).toBeTruthy()
-    expect(screen.getByLabelText('Describe the unexpected update')).toBeTruthy()
+    expect(screen.getByLabelText('Ask about this rescue or send an update')).toBeTruthy()
     fireEvent.change(await screen.findByLabelText('Your reply'), { target: { value: 'We can take 20 kg after 1 am.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask the agent to review' }))
     await waitFor(() => expect(apiMocks.sendPartnerReply).toHaveBeenCalledWith(
@@ -368,6 +382,7 @@ describe('ConsolePage three-state presentation', () => {
     const job = makeJob()
     setJob(job)
     apiMocks.sendSurpriseUpdate.mockResolvedValue({
+      reply: 'I recorded the vehicle delay and selected wait.',
       decision: {
         update_type: 'vehicle_delay',
         chosen_action: 'wait',
@@ -376,14 +391,14 @@ describe('ConsolePage three-state presentation', () => {
     })
     render(<FoodBankPortalPage />)
 
-    fireEvent.change(await screen.findByLabelText('Describe the unexpected update'), {
+    fireEvent.change(await screen.findByLabelText('Ask about this rescue or send an update'), {
       target: { value: 'Vehicle delayed 40 minutes.' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to review update' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send to rescue agent' }))
     await waitFor(() => expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledWith(
       job.batch_id, 'Vehicle delayed 40 minutes.',
     ))
-    expect(await screen.findByText(/Classified as vehicle_delay; selected wait/)).toBeTruthy()
+    expect(await screen.findByText('I recorded the vehicle delay and selected wait.')).toBeTruthy()
   })
 
   it('shows the surprise-update inbox without the removed operational-update panel', () => {
@@ -393,7 +408,7 @@ describe('ConsolePage three-state presentation', () => {
       const { unmount } = render(<Page />)
       expect(screen.queryByText('Report an operational update')).toBeNull()
       expect(screen.getByRole('region', { name: 'Send update to agent' })).toBeTruthy()
-      expect(screen.getByLabelText('Describe the unexpected update')).toBeTruthy()
+      expect(screen.getByLabelText('Ask about this rescue or send an update')).toBeTruthy()
       unmount()
     }
   })
@@ -425,7 +440,9 @@ describe('ConsolePage three-state presentation', () => {
     })
     setJob(job, command)
     render(<ConsolePage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Demo' }))
+    const demoButton = screen.getByRole('button', { name: 'Open demo controls' })
+    expect(demoButton.querySelector('svg')).toBeTruthy()
+    fireEvent.click(demoButton)
 
     expect(screen.getByRole('dialog', { name: 'Demo controls' })).toBeTruthy()
     expect(await screen.findByLabelText('Food Bank portal QR code')).toBeTruthy()
@@ -512,7 +529,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByText(/UAE Food Bank hub \(simulated\)/)).toBeTruthy()
     expect(screen.getByText(/Estimated travel time: 20 min/)).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Process timeline' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Agent Status' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'What the agent is doing' })).toBeTruthy()
     expect(screen.getByText('Recipients').closest('li')?.className).toContain('agent-node-done')
     expect(within(screen.getByRole('region', { name: 'Weather check' })).getAllByText(/Clear, 34°C/).length).toBeGreaterThan(0)
   })
@@ -556,6 +573,46 @@ describe('ConsolePage three-state presentation', () => {
     expect(within(history).getAllByRole('listitem')[1].textContent).toContain('Accepted')
     expect(within(history).getAllByRole('listitem')[0].getAttribute('title')).toBe('Safe window expired.')
     expect(within(tracking).getByRole('region', { name: 'Recent rescue activity' })).toBeTruthy()
+  })
+
+  it('records agent update responses in recent activity', () => {
+    const agentUpdate = {
+      ...makeEvent('JUDGEMENT_SURPRISE_UPDATE', 'The agent recorded a vehicle delay.'),
+      seq: 5,
+      id: 5,
+      payload: {
+        update_type: 'vehicle_delay',
+        chosen_action: 'wait',
+        action_applied: false,
+        reply: 'I recorded the vehicle delay and kept the existing pickup plan.',
+      },
+    }
+    setJob(makeJob({ status: 'OFFERING', events: [makeEvent('JOB_CREATED', 'Job created.'), agentUpdate] }))
+    render(<ConsolePage />)
+
+    const tracking = screen.getByRole('region', { name: 'Accepted service locations' })
+    expect(within(tracking).getByText('Agent update')).toBeTruthy()
+    expect(within(tracking).getByText('I recorded the vehicle delay and kept the existing pickup plan.')).toBeTruthy()
+  })
+
+  it('shows rescue-agent answers to questions in a dialog', async () => {
+    const job = makeJob({ status: 'OFFERING' })
+    setJob(job)
+    apiMocks.sendSurpriseUpdate.mockResolvedValue({
+      reply: 'Pickup for this rescue: Business Bay.',
+      decision: { update_type: 'rescue_question', chosen_action: 'answer' },
+    })
+    render(<ConsolePage />)
+
+    fireEvent.change(screen.getByLabelText('Ask about this rescue or report an operational update'), {
+      target: { value: 'Where is the pickup location for this rescue?' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Agent' }))
+
+    expect(await screen.findByRole('dialog', { name: 'Rescue agent answer' })).toBeTruthy()
+    expect(screen.getByText('Pickup for this rescue: Business Bay.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog', { name: 'Rescue agent answer' })).toBeNull()
   })
 
   it('requires pickup coordinates before starting a saved-event rescue', async () => {
@@ -830,7 +887,7 @@ describe('ConsolePage three-state presentation', () => {
     await screen.findByRole('heading', { name: 'Does this look right?' })
   }
 
-  it('analyzes up to three leftover photos with the optional description', async () => {
+  it('analyzes up to three leftover photos with the optional description and allows gallery selection', async () => {
     setJob(makeJob())
     render(<ConsolePage />)
     await screen.findByRole('heading', { name: 'Food left over?' })
@@ -839,6 +896,7 @@ describe('ConsolePage three-state presentation', () => {
     })
     const input = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')
     if (!input) throw new Error('Leftover photo input was not rendered.')
+    expect(input.hasAttribute('capture')).toBe(false)
     fireEvent.change(input, {
       target: {
         files: [
@@ -852,9 +910,33 @@ describe('ConsolePage three-state presentation', () => {
     expect(await screen.findByRole('heading', { name: 'Does this look right?' })).toBeTruthy()
     expect(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' })).toBeTruthy()
     expect(apiMocks.analyzeEventLeftovers).toHaveBeenCalledTimes(3)
-    expect(apiMocks.analyzeEventLeftovers).toHaveBeenLastCalledWith(demoEvent.id, expect.objectContaining({
+    expect(apiMocks.analyzeEventLeftovers).toHaveBeenLastCalledWith(demoEvent.id, 'DEMO-TEST-1', expect.objectContaining({
       voice_note: 'Three trays, still hot and never served.',
     }))
+  })
+
+  it('explains that location permission or device location must be enabled', async () => {
+    apiMocks.getFoodEvents.mockResolvedValue([])
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: vi.fn((_success: PositionCallback, failure: PositionErrorCallback) =>
+          failure({ code: 1, message: 'denied', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 } as GeolocationPositionError)),
+      },
+    })
+    render(<MemoryRouter><EventHubPage /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Create event' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Capture required pickup coordinates' }))
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Location permission is denied.*Turn on Location Services/i)
+  })
+
+  it('allows mobile photo inputs to open the camera or choose an existing gallery image', async () => {
+    render(<MemoryRouter><ChefIntakePage /></MemoryRouter>)
+    const input = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')
+
+    expect(input).toBeTruthy()
+    expect(input?.hasAttribute('capture')).toBe(false)
   })
 
   it('offers the three end-of-service choices and records zero surplus without starting a rescue', async () => {
@@ -965,7 +1047,7 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(screen.getByLabelText('Pickup address'), { target: { value: 'Service entrance' } })
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Approximate weight (kg)' }), { target: { value: '12' } })
     fireEvent.click(screen.getByRole('button', { name: 'Capture required pickup coordinates' }))
-    const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][capture="environment"]')
+    const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')
     if (!photoInput) throw new Error('Quick-rescue image input was not rendered.')
     fireEvent.change(photoInput, { target: { files: [new File(['food'], 'surplus.jpg', { type: 'image/jpeg' })] } })
     await waitFor(() => expect(apiMocks.describeQuickRescueFood).toHaveBeenCalledWith(expect.objectContaining({
@@ -996,7 +1078,7 @@ describe('ConsolePage three-state presentation', () => {
     ))
     window.history.replaceState({}, '', '/intake?quick=1')
     render(<ConsolePage />)
-    const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][capture="environment"]')
+    const photoInput = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')
     if (!photoInput) throw new Error('Quick-rescue image input was not rendered.')
     fireEvent.change(photoInput, { target: { files: [new File(['food'], 'surplus.jpg', { type: 'image/jpeg' })] } })
 

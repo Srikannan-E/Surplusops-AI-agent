@@ -348,7 +348,11 @@ async def transcribe_audio(
 
 
 @app.get("/api/jobs/{batch_id}/handover-credentials")
-def get_recipient_handover_details(batch_id: str, response: Response) -> dict[str, str]:
+def get_recipient_handover_details(
+    batch_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
     response.headers["Cache-Control"] = "no-store"
     with _job_command_lock:
         job = get_job(batch_id)
@@ -356,6 +360,10 @@ def get_recipient_handover_details(batch_id: str, response: Response) -> dict[st
             raise HTTPException(status_code=404, detail="Demo job not found.")
         if job.get("status") not in {"ACCEPTED", "PICKED_UP"}:
             raise HTTPException(status_code=409, detail="Recipient handover details are not available yet.")
+        selected_recipient = str(job.get("selected_recipient") or "")
+        scope = "charity" if "charity" in selected_recipient.casefold() else "food_bank"
+        if scope == "charity" or authorization:
+            _require_portal_capability(batch_id, authorization, {scope, "organiser"})
         _ensure_handover_credentials(job)
         return {"pickup_code": job["pickup_code"], "delivery_pin": job["delivery_pin"]}
 
@@ -570,14 +578,16 @@ def remove_food_event(event_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/events/{event_id}/select")
-def select_food_event(event_id: str) -> dict[str, Any]:
+def select_food_event(event_id: str, batch_id: str | None = None) -> dict[str, Any]:
     event = get_food_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
     with _job_command_lock:
-        job = _ensure_active_job()
+        job = get_job(batch_id) if batch_id else _ensure_active_job()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
         if job["status"] != "DRAFT":
-            raise HTTPException(status_code=409, detail="Start a new rescue before selecting another event.")
+            raise HTTPException(status_code=409, detail="This rescue is already in progress. Start an isolated rescue before selecting another event.")
         job.update({
             "event_id": event_id,
             "event_name": event["name"],
@@ -599,16 +609,22 @@ def select_food_event(event_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/events/{event_id}/analyze")
-def analyze_event_leftovers(event_id: str, request: EventAnalyzeRequest, http_request: Request) -> dict[str, Any]:
+def analyze_event_leftovers(
+    event_id: str,
+    request: EventAnalyzeRequest,
+    http_request: Request,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
     _enforce_ai_request_limit(http_request)
     event = get_food_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
     if not event["menu_items"]:
         raise HTTPException(status_code=409, detail="This event has no saved menu to match against.")
-    active_job = get_active_job()
+    target_batch_id = batch_id or request.batch_id
+    active_job = get_job(target_batch_id) if target_batch_id else get_active_job()
     if active_job is None or active_job["status"] != "DRAFT" or active_job.get("event_id") != event_id:
-        raise HTTPException(status_code=409, detail="Select this event before analyzing leftover photos.")
+        raise HTTPException(status_code=409, detail="Select this event in this rescue before analyzing leftover photos.")
     content_type = mimetypes.guess_type(request.photo_name)[0] or "image/jpeg"
     started = datetime.now(timezone.utc)
     analysis, model_info = analyze_photo(
@@ -628,9 +644,9 @@ def analyze_event_leftovers(event_id: str, request: EventAnalyzeRequest, http_re
         if item.get("menu_item") in allowed_names
     ]
     with _job_command_lock:
-        active_job = get_active_job()
+        active_job = get_job(target_batch_id) if target_batch_id else get_active_job()
         if active_job is None or active_job.get("status") != "DRAFT" or active_job.get("event_id") != event_id:
-            raise HTTPException(status_code=409, detail="The active event changed while photos were being analyzed.")
+            raise HTTPException(status_code=409, detail="This rescue changed while photos were being analyzed.")
         observations_by_name = {
             item["menu_item"]: item
             for item in active_job.get("observations", [])
@@ -921,6 +937,130 @@ def _notify_rescue_plan_cancelled(
         **notification,
         "notified_services": notified_services,
     })
+
+
+def _withdraw_accepted_offer(job: dict[str, Any], actor: str) -> str:
+    selected = str(job.get("selected_recipient") or "")
+    selected_tier = 1 if selected == "uae-food-bank" else 2 if "charity" in selected.casefold() else 0
+    actor_tier = 1 if actor == "food_bank" else 2 if actor == "charity" else 0
+    if job.get("status") != "ACCEPTED" or selected_tier == 0 or selected_tier != actor_tier:
+        raise HTTPException(status_code=409, detail="Only the currently accepting partner can withdraw an accepted offer.")
+
+    reason = "The accepting partner withdrew its offer before pickup."
+    _notify_rescue_plan_cancelled(job, reason, selected)
+    job["plan_cancellation_notified"] = False
+    job["selected_recipient"] = ""
+    job["cancelled"] = False
+    job["rungs"][str(selected_tier)]["state"] = "declined"
+    job["rungs"][str(selected_tier)]["attempts"].append({
+        "recipient": "Food Bank" if selected_tier == 1 else "Registered charity",
+        "state": "declined",
+        "reason": reason,
+    })
+    _append_job_event(job, "PARTNER_ACCEPTANCE_WITHDRAWN", actor, True, {
+        "partner": actor,
+        "previous_recipient": selected,
+        "reason": reason,
+        "pickup_started": False,
+    })
+
+    can_reoffer_to_charity = (
+        selected_tier == 1
+        and job.get("untouched_confirmed") is True
+        and job.get("handling_history_confirmed") is True
+        and float(job.get("estimated_weight_kg", 0)) >= 5
+        and _remaining_seconds(job) >= 35 * 60
+    )
+    if can_reoffer_to_charity:
+        job["status"] = "OFFERING"
+        job["current_tier"] = 2
+        job["rungs"]["2"]["state"] = "offered"
+        estimated_pickup_at = _estimated_pickup_at(job, 20)
+        _upsert_external_tracking(
+            job,
+            service="charity",
+            name="Registered charity (simulated)",
+            status="requested",
+            destination_location="Registered charity hub (simulated)",
+            eta_min=20,
+            estimated_pickup_at=estimated_pickup_at,
+        )
+        _upsert_external_tracking(
+            job,
+            service="logistics",
+            name="Simulated logistics partner",
+            status="requested",
+            destination_location="Registered charity (simulated)",
+            eta_min=20,
+            estimated_pickup_at=estimated_pickup_at,
+        )
+        _append_job_event(job, "REPLAN", "agent", False, {
+            "reason": reason,
+            "next_recipient": "Registered charity",
+            "remaining_safe_seconds": _remaining_seconds(job),
+        })
+        _append_job_event(job, "OFFER_SENT", "agent", True, {
+            "recipient": "Registered charity",
+            "estimated_pickup_at": estimated_pickup_at,
+            "pickup_eta_minutes": 20,
+            **_safe_window_context(job),
+        })
+        return "The accepted Food Bank offer was withdrawn. The Food Bank and logistics service were notified and their requests cancelled; the agent sent a new simulated offer to the charity because the confirmed safety window still allows it."
+
+    job["cancelled"] = True
+    job["current_tier"] = 3
+    job["rungs"]["3"]["state"] = "active"
+    job["status"] = "COMPOST_REQUESTED"
+    _ensure_compost_otp(job)
+    _record_tool_call(
+        job,
+        "request_compost_booking",
+        {"reason": reason, "weight_kg": job.get("estimated_weight_kg", 0)},
+        "The accepted offer was withdrawn; route the food away from human consumption.",
+        force_compost=True,
+    )
+    _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {"reason": reason})
+    return "The accepted offer was withdrawn. The recipient and any active logistics request were notified; the remaining safe-window and eligibility checks did not allow another human-consumption offer, so a simulated compost fallback was requested."
+
+
+def _answer_rescue_question(text: str, job: dict[str, Any]) -> str | None:
+    lowered = text.casefold()
+    if not any(term in lowered for term in (
+        "rescue", "food", "dish", "menu", "pickup", "pick up", "driver", "location",
+        "address", "eta", "time", "status", "accept", "offer", "charity", "bank",
+        "compost", "weather", "collect", "collection", "weight", "kg", "venue",
+    )):
+        return None
+
+    if any(term in lowered for term in ("where", "location", "address", "pickup point")):
+        location = str(job.get("pickup_location") or job.get("venue_name") or "Pickup address not recorded")
+        coordinates = job.get("pickup_location_coordinates")
+        if isinstance(coordinates, dict):
+            location += f" ({coordinates.get('latitude')}, {coordinates.get('longitude')})"
+        return f"Pickup for rescue {job['batch_id']}: {location}."
+    if any(term in lowered for term in ("eta", "when", "pickup time", "arrival", "how long")):
+        estimated = job.get("estimated_pickup_at")
+        if estimated:
+            return f"The current estimated pickup for rescue {job['batch_id']} is {estimated}. It is a simulated estimate."
+        return "There is no pickup ETA yet because no recipient has accepted this rescue."
+    if any(term in lowered for term in ("weather", "temperature", "rain")):
+        weather_event = next(
+            (
+                event for event in reversed(list_events(job["batch_id"]))
+                if event["event_type"] == "TOOL_CALL"
+                and event["metadata"].get("payload", {}).get("name") == "get_weather"
+            ),
+            None,
+        )
+        if weather_event:
+            outputs = weather_event["metadata"].get("payload", {}).get("outputs", {})
+            return f"Weather context recorded for this rescue: {json.dumps(outputs, ensure_ascii=False)[:500]}. Weather is context only, not a food-safety decision."
+        return "No weather reading is recorded for this rescue yet."
+    if any(term in lowered for term in ("status", "accepted", "offer", "who", "what")):
+        recipient = str(job.get("selected_recipient") or "no recipient has accepted yet")
+        remaining_minutes = max(0, _remaining_seconds(job) // 60)
+        return f"Rescue {job['batch_id']} is {str(job.get('status', 'unknown')).replace('_', ' ').lower()}; {recipient}. The demo safe-window estimate has {remaining_minutes} minutes remaining."
+    return "I can help with this rescue’s status, pickup location, estimated pickup time, and recorded weather. What would you like to know?"
 
 
 def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -1545,6 +1685,15 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
 def get_active_demo_job() -> dict[str, Any]:
     with _job_command_lock:
         return _job_view(_ensure_active_job())
+
+
+@app.post("/api/jobs", status_code=201)
+def create_demo_job() -> dict[str, Any]:
+    with _job_command_lock:
+        job = _new_job_snapshot()
+        save_job(job["batch_id"], job)
+        _append_job_event(job, "JOB_CREATED", "system", False, {"status": "DRAFT"})
+        return _job_view(job)
 
 
 @app.get("/api/jobs/{batch_id}")
@@ -2938,7 +3087,17 @@ def post_surprise_update(
     request: SurpriseUpdateRequest,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
+    scope_by_actor = {
+        "organiser": "organiser",
+        "food_bank": "food_bank",
+        "charity": "charity",
+        "driver": "driver",
+        "compost": "compost",
+    }
+    if request.actor:
+        _require_portal_capability(batch_id, authorization, {scope_by_actor[request.actor]})
+    else:
+        _require_portal_capability(batch_id, authorization, set(scope_by_actor.values()))
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -2946,28 +3105,108 @@ def post_surprise_update(
         if job.get("status") in {"SEALED", "HUMAN_TAKEOVER"}:
             raise HTTPException(status_code=409, detail="This job is closed and cannot accept further updates.")
         _checkpoint_job_clock(job)
-        update, interpretation = classify_update(request.text, job)
-        options = legal_surprise_actions(update, job)
-        preferred = {
-            "vehicle_delay": "shift_pickup_window",
-            "event_late": "replan",
-            "dish_rejected": "split_allocation",
-            "quantity_change": "replan",
-            "other": "wait",
-        }.get(update.type, "wait")
-        selected, selection = choose_allowed_action(
-            options,
-            preferred,
-            {"update": update.model_dump()},
-            job,
-        )
+        text = request.text.strip()
+        lowered = text.casefold()
+        is_question = text.endswith("?") or re.match(
+            r"^(what|where|when|who|why|how|can i|can we|do we|does|is|are)\b",
+            lowered,
+        ) is not None
+        reply_text = ""
+        if is_question:
+            answer = _answer_rescue_question(text, job)
+            reply_text = answer or (
+                "I’m SafiOps’ rescue agent and can only help with this active rescue. "
+                "Ask about its status, pickup location, estimated pickup time, or recorded weather."
+            )
+            update_type = "rescue_question" if answer else "out_of_scope"
+            chosen_action = "answer" if answer else "ignore"
+            rationale = "Answered from this rescue snapshot; no workflow state was changed."
+            interpretation = {"provider": "deterministic", "model": "rescue-context", "fallback": False}
+            selection = {"provider": "deterministic", "model": "policy", "rationale": rationale}
+            options = [{"id": "answer", "action": "answer"}]
+            action_applied = False
+        elif request.actor in {"food_bank", "charity"} and job.get("status") == "ACCEPTED" and any(
+            marker in lowered for marker in ("can't", "cannot", "unable", "withdraw", "cancel", "reject", "decline", "no longer")
+        ):
+            reply_text = _withdraw_accepted_offer(job, request.actor)
+            update_type = "offer_withdrawal"
+            chosen_action = "replan" if job.get("status") == "OFFERING" else "compost_fallback"
+            rationale = "The accepted partner withdrew; the existing safe-window and eligibility gates determined the next route."
+            interpretation = {"provider": "deterministic", "model": "partner-withdrawal", "fallback": False}
+            selection = {"provider": "deterministic", "model": "policy", "rationale": rationale}
+            options = [{"id": chosen_action, "action": chosen_action}]
+            action_applied = True
+        elif not any(term in lowered for term in (
+            "rescue", "food", "dish", "menu", "pickup", "pick up", "driver", "location",
+            "address", "eta", "time", "status", "accept", "offer", "charity", "bank",
+            "compost", "weather", "collect", "collection", "delay", "late", "reject",
+            "quantity", "weight", "kg", "venue", "event",
+        )):
+            reply_text = (
+                "I’m SafiOps’ rescue agent and can only help with this active rescue. "
+                "I can answer rescue status, pickup location and ETA questions, or review a partner, driver, food, or timing update."
+            )
+            update_type = "out_of_scope"
+            chosen_action = "ignore"
+            rationale = "The message is outside the scope of this rescue; no workflow state was changed."
+            interpretation = {"provider": "deterministic", "model": "rescue-scope", "fallback": False}
+            selection = {"provider": "deterministic", "model": "policy", "rationale": rationale}
+            options = [{"id": "ignore", "action": "ignore"}]
+            action_applied = False
+        else:
+            update, interpretation = classify_update(text, job)
+            options = legal_surprise_actions(update, job)
+            preferred = {
+                "vehicle_delay": "shift_pickup_window",
+                "event_late": "replan",
+                "dish_rejected": "split_allocation",
+                "quantity_change": "replan",
+                "other": "wait",
+            }.get(update.type, "wait")
+            selected, selection = choose_allowed_action(
+                options,
+                preferred,
+                {"update": update.model_dump()},
+                job,
+            )
+            update_type = update.type
+            chosen_action = selected["id"]
+            rationale = selection.get("rationale", "Template fallback; no model rationale available.")
+            action_applied = False
+            if chosen_action == "shift_pickup_window":
+                delay_minutes = int(selected.get("delay_minutes", 0))
+                previous_estimate = job.get("estimated_pickup_at") or datetime.now(timezone.utc).isoformat()
+                try:
+                    estimated = _parse_utc_datetime(str(previous_estimate))
+                except ValueError:
+                    estimated = datetime.now(timezone.utc)
+                new_estimate = (estimated + timedelta(minutes=delay_minutes)).isoformat()
+                job["estimated_pickup_at"] = new_estimate
+                logistics = next(
+                    (item for item in job.get("external_tracking", []) if item.get("service") == "logistics"),
+                    None,
+                )
+                if logistics:
+                    logistics["estimated_pickup_at"] = new_estimate
+                action_applied = True
+                reply_text = f"I updated the simulated pickup estimate by {delay_minutes} minutes to {new_estimate}. The safe-window check allowed this shift."
+            elif chosen_action in {"replan", "split_allocation", "escalate"}:
+                reply_text = (
+                    f"I recorded the {update.type.replace('_', ' ')} update and surfaced the agent’s {chosen_action.replace('_', ' ')} recommendation "
+                    "to every view of this rescue. No unapproved pickup or food-safety decision was made."
+                )
+            else:
+                reply_text = f"I recorded the {update.type.replace('_', ' ')} update for this rescue. No workflow state needed to change."
+
         payload = {
-            "input_summary": update.type,
-            "update_type": update.type,
-            "update_details": update.model_dump(),
+            "actor": request.actor or "linked_portal",
+            "input_summary": update_type,
+            "update_type": update_type,
             "options_considered": options,
-            "chosen_action": selected["id"],
-            "rationale": selection.get("rationale", "Template fallback; no model rationale available."),
+            "chosen_action": chosen_action,
+            "action_applied": action_applied,
+            "reply": reply_text,
+            "rationale": rationale,
             "provider": selection.get("provider", interpretation.get("provider", "deterministic")),
             "model": selection.get("model", interpretation.get("model", "template-fallback")),
             "latency_ms": int(interpretation.get("latency_ms", 0)) + int(selection.get("latency_ms", 0)),
@@ -2987,6 +3226,7 @@ def post_surprise_update(
         return {
             "job": _job_view(current_job) if current_job else None,
             "decision": payload,
+            "reply": reply_text,
         }
 
 
@@ -3000,9 +3240,6 @@ async def stream_demo_job(batch_id: str, request: Request) -> StreamingResponse:
             current_job = get_job(batch_id)
             if current_job is None:
                 return None, False
-            active_job = get_active_job()
-            if active_job is not None and active_job["batch_id"] != batch_id:
-                return _job_view(active_job), True
             return _job_view(current_job), False
 
     async def events():

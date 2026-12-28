@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '../components/BrandMark'
-import { getRecipientDeliveryPin, getRecords, sendPartnerReply, sendSurpriseUpdate } from '../lib/api'
+import { getRecipientDeliveryPin, getRecipientHandoverDetails, getRecords, sendPartnerReply, sendSurpriseUpdate } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, PortalRecord } from '../types'
 import './JobConsole.css'
@@ -91,7 +91,28 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
   const [reason, setReason] = useState('')
   const [acceptedSelection, setAcceptedSelection] = useState<{ batchId: string; dishes: string[] } | null>(null)
   const [acceptedWeight, setAcceptedWeight] = useState('')
+  const [pickupDetails, setPickupDetails] = useState<{ batchId: string; code?: string; error?: string } | null>(null)
   const [deliveryPin, setDeliveryPin] = useState<{ batchId: string; pin?: string; error?: string } | null>(null)
+  const acceptedByThisPortal = targetTier === 1
+    ? job?.selected_recipient === 'uae-food-bank'
+    : Boolean(job?.selected_recipient && job.selected_recipient !== 'uae-food-bank')
+  const offerAccepted = targetTier === 2
+    && Boolean(job && job.status === 'ACCEPTED' && acceptedByThisPortal)
+  useEffect(() => {
+    if (!offerAccepted || !job) return
+    let active = true
+    void getRecipientHandoverDetails(job.batch_id).then((result) => {
+      if (active) setPickupDetails({ batchId: job.batch_id, code: result.pickup_code })
+    }).catch((cause: unknown) => {
+      if (active) {
+        setPickupDetails({
+          batchId: job.batch_id,
+          error: cause instanceof Error ? cause.message : 'Could not load the driver pickup code.',
+        })
+      }
+    })
+    return () => { active = false }
+  }, [offerAccepted, job?.batch_id])
   const recipientPickedUp = targetTier === 1
     && job?.status === 'PICKED_UP'
     && job.selected_recipient === 'uae-food-bank'
@@ -182,6 +203,12 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
         <div className="decline-block"><span>Choose a reason if you can’t take it</span><div className="reason-chips">{['No capacity', 'Pickup window too short', 'Food type not accepted'].map((value) => <button aria-pressed={reason === value} className={`reason-chip${reason === value ? ' selected' : ''}`} key={value} onClick={() => setReason(value)} type="button">{value}</button>)}</div><button className="button button-outline portal-wide" disabled={pending || !reason} onClick={() => void submit('OFFER_DECLINED')} type="button">No</button></div>
       </section>       : delivered ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Food received</h2><p>The delivery PIN was confirmed and the handover is complete.</p></section>
         : accepted && targetTier === job.current_tier ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>{job.status === 'PICKED_UP' ? 'Driver has collected the food' : 'Waiting for driver'}</h2><p>{job.status === 'PICKED_UP' ? 'Share this one-time delivery PIN with the driver at handover.' : `${currentRecipient} accepted the offer. Keep the food ready for the simulated pickup scan.`}</p>
+          {job.status === 'ACCEPTED' && targetTier === 2 && acceptedByThisPortal && <div className="console-verification-code recipient-verification-code" aria-label="Pickup code for driver">
+            <strong>Pickup code for driver</strong>
+            {pickupDetails?.batchId === job.batch_id && pickupDetails.code
+              ? <><span>{pickupDetails.code}</span><small>Share this one-time code with the assigned simulated driver at pickup.</small></>
+              : <p role={pickupDetails?.error ? 'alert' : 'status'}>{pickupDetails?.error ?? 'Loading the pickup code…'}</p>}
+          </div>}
           {job.status === 'PICKED_UP' && targetTier === 1 && <div className="console-verification-code recipient-verification-code" aria-label="Delivery PIN for driver">
             <strong>Delivery PIN for driver</strong>
             {deliveryPin?.batchId === job.batch_id && deliveryPin.pin
@@ -268,8 +295,7 @@ function PortalSurpriseUpdatePanel({ batchId }: { batchId: string }) {
     setError('')
     try {
       const result = await sendSurpriseUpdate(batchId, text)
-      const decision = result.decision
-      setMessage(`Classified as ${String(decision.update_type ?? 'other')}; selected ${String(decision.chosen_action ?? 'wait')}. ${String(decision.rationale ?? '')}`)
+      setMessage(result.reply)
       setText('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The update could not be submitted.')
@@ -280,9 +306,9 @@ function PortalSurpriseUpdatePanel({ batchId }: { batchId: string }) {
 
   return <section aria-label="Send update to agent" className="offer-card portal-surprise-update">
     <form onSubmit={(event) => void submit(event)}>
-      <h2>Send context to the agent</h2>
-      <label className="portal-field">Describe the unexpected update<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Vehicle delay, event running late, or a rejected dish..." /></label>
-      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Reviewing…' : 'Ask agent to review update'}</button>
+      <h2>Ask the rescue agent</h2>
+      <label className="portal-field">Ask about this rescue or send an update<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask for pickup status, or report a delay, withdrawal, or rejected dish…" /></label>
+      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Checking this rescue…' : 'Send to rescue agent'}</button>
     </form>
     {message && <p role="status">{message}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}

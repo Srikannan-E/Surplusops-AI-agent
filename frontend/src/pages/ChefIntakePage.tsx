@@ -176,14 +176,13 @@ export function ChefIntakePage() {
           <label className="photo-upload" htmlFor="food-photo">
             {previewUrl ? <img src={previewUrl} alt="Selected surplus food preview" /> : (
               <span className="photo-placeholder">
-                <strong>Take a photo or upload</strong>
+                <strong>Take a photo or choose from gallery</strong>
                 <span>JPG, PNG, or WebP · local preview only</span>
               </span>
             )}
           </label>
           <input
             accept="image/*"
-            capture="environment"
             className="visually-hidden"
             id="food-photo"
             onChange={handlePhoto}

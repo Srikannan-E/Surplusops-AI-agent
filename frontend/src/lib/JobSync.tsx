@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import {
-  getActiveJob, getJob, getJobStreamUrl, getLinkedJobId, portalCapabilitiesUpdatedEvent,
-  portalCapabilityStorageKey, sendJobCommand,
+  createDemoJob, getJob, getJobStreamUrl, getLinkedJobId, getSessionDemoJobId,
+  portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey, sendJobCommand, setSessionDemoJobId,
 } from './api'
 import type { DemoJob, JobCommandType } from '../types'
 import { JobSyncContext } from './JobSyncContext'
 
 export function JobSyncProvider({ children }: { children: ReactNode }) {
-  const linkedBatchId = getLinkedJobId()
+  const location = useLocation()
+  const linkedBatchId = getLinkedJobId(location.search)
   const [job, setJob] = useState<DemoJob | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -24,12 +26,28 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
     ) return
     jobRef.current = value
     setJob(value)
-  }, [])
+    if (!linkedBatchId) setSessionDemoJobId(value.batch_id)
+  }, [linkedBatchId])
 
   const refresh = useCallback(async () => {
     try {
       const currentJob = jobRef.current
-      const current = currentJob ? await getJob(currentJob.batch_id) : await getActiveJob()
+      const linkedId = linkedBatchId ?? getSessionDemoJobId()
+      let current: DemoJob
+      if (linkedBatchId) {
+        current = await getJob(linkedBatchId)
+      } else if (currentJob) {
+        current = await getJob(currentJob.batch_id)
+      } else if (linkedId) {
+        try {
+          current = await getJob(linkedId)
+        } catch (cause) {
+          if (!(cause instanceof Error) || cause.message !== 'Demo job not found.') throw cause
+          current = await createDemoJob()
+        }
+      } else {
+        current = await createDemoJob()
+      }
       updateJob(current)
       setError('')
       setLoading(false)
@@ -38,14 +56,27 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
       setReconnecting(true)
       setLoading(false)
     }
-  }, [updateJob])
+  }, [linkedBatchId, updateJob])
 
   useEffect(() => {
     let active = true
     let pollTimer = 0
     const load = async () => {
       try {
-        const current = linkedBatchId ? await getJob(linkedBatchId) : await getActiveJob()
+        const sessionJobId = getSessionDemoJobId()
+        let current: DemoJob
+        if (linkedBatchId) {
+          current = await getJob(linkedBatchId)
+        } else if (sessionJobId) {
+          try {
+            current = await getJob(sessionJobId)
+          } catch (cause) {
+            if (!(cause instanceof Error) || cause.message !== 'Demo job not found.') throw cause
+            current = await createDemoJob()
+          }
+        } else {
+          current = await createDemoJob()
+        }
         if (!active) return
         updateJob(current)
         setError('')

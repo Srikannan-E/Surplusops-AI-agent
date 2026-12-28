@@ -7213,8 +7213,10 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 
 @media (max-width: 767px) {
   .simple-console-working {
-    height: 100dvh;
-    overflow: hidden;
+    height: auto;
+    min-height: 100dvh;
+    grid-template-rows: 68px auto;
+    overflow: visible;
     background: #f5f2eb;
   }
 
@@ -7222,17 +7224,20 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     display: grid;
     width: calc(100% - 16px);
     max-width: none;
-    height: 100%;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-    grid-template-rows: 76px 74px minmax(0, 1fr) 50px;
+    height: auto;
+    min-height: calc(100dvh - 68px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
     grid-template-areas:
-      "hero hero"
-      "ticket ticket"
-      "ladder tracking"
-      "actions actions";
+      "hero"
+      "ticket"
+      "ladder"
+      "tracking"
+      "actions";
+    align-content: start;
     gap: 8px;
-    padding: 8px 0 8px;
-    overflow: hidden;
+    padding: 8px 0 max(16px, env(safe-area-inset-bottom));
+    overflow: visible;
   }
 
   .working-view > .working-hero,
@@ -7240,15 +7245,16 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .working-view > .external-tracking-panel,
   .working-view .collection-ticket-card,
   .dashboard-action-row {
-    min-height: 0;
-    overflow: hidden;
+    min-height: auto;
+    overflow: visible;
   }
 
   .working-view .external-tracking-panel {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 22px;
-    grid-template-rows: 68px minmax(0, 1fr);
+    grid-template-rows: 68px auto;
     align-content: stretch;
+    min-height: 210px;
     padding: 8px;
   }
 
@@ -7268,7 +7274,8 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .working-view .external-tracking-panel .partner-status-list {
     grid-column: 1;
     grid-row: 2;
-    min-height: 0;
+    min-height: 90px;
+    max-height: 240px;
     overflow: auto;
   }
 
@@ -7628,6 +7635,10 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     height: auto;
     overflow: visible;
   }
+}
+
+.demo-controls-icon {
+  display: none;
 }
 
 @media (max-width: 767px) {
@@ -8666,5 +8677,584 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
     font-size: 11px;
     white-space: nowrap;
+  }
+}
+
+@media (max-width: 767px) {
+  .simple-console-working {
+    height: auto;
+    min-height: 100dvh;
+    grid-template-rows: 68px auto;
+    overflow: visible;
+  }
+
+  .simple-main.working-view {
+    height: auto;
+    min-height: calc(100dvh - 68px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas:
+      "hero"
+      "ticket"
+      "ladder"
+      "tracking"
+      "actions";
+    align-content: start;
+    overflow: visible;
+  }
+
+  .working-view > .working-hero,
+  .working-view > .process-ladder-panel,
+  .working-view > .external-tracking-panel,
+  .working-view .collection-ticket-card,
+  .working-view > .dashboard-action-row {
+    min-height: auto;
+    overflow: visible;
+  }
+
+  .working-view .external-tracking-panel {
+    min-height: 210px;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    max-height: 240px;
+  }
+
+  .working-view .dashboard-action-row {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) 40px;
+    align-items: start;
+  }
+
+  .working-view .mobile-action-pill {
+    align-items: stretch;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .working-view .agent-action-list {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #dfe7e1;
+    border-radius: 14px;
+    background: #ffffff;
+  }
+
+  .working-view .agent-status-heading {
+    display: block;
+  }
+
+  .working-view .agent-status-title {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .working-view .agent-status-steps {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .working-view .agent-status-steps li {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    width: auto;
+    height: auto;
+    min-height: 22px;
+  }
+
+  .working-view .agent-status-steps li > span:last-child {
+    display: block;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 767px) {
+  .simple-console-working .simple-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .simple-console-working .simple-brand {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .simple-console-working .simple-header-actions {
+    display: flex;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .simple-console-working .simple-header-actions .demo-controls-button {
+    display: inline-flex;
+    width: 40px;
+    min-width: 40px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0;
+  }
+
+  .demo-controls-icon {
+    display: inline-block;
+  }
+
+  .simple-console-working .simple-header-actions .demo-controls-button span {
+    display: none;
+  }
+
+  .simple-main.working-view {
+    height: auto;
+    min-height: calc(100dvh - 76px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas:
+      "hero"
+      "ticket"
+      "ladder"
+      "tracking"
+      "actions";
+    align-content: start;
+    gap: 12px;
+    padding: 12px 0 max(20px, env(safe-area-inset-bottom));
+  }
+
+  .working-view > .working-hero {
+    min-height: 96px;
+  }
+
+  .working-view .ticket-weather-stack {
+    display: contents;
+  }
+
+  .working-view .collection-ticket-card {
+    grid-area: ticket;
+    display: flex;
+    width: 100%;
+    height: 96px;
+    min-height: 96px;
+    padding: 0;
+  }
+
+  .working-view .collection-ticket {
+    width: 100%;
+    height: 100%;
+    min-height: 96px;
+  }
+
+  .working-view > .process-ladder-panel,
+  .working-view > .external-tracking-panel {
+    width: 100%;
+    height: 380px;
+    min-height: 380px;
+    max-height: none;
+    align-self: stretch;
+    overflow: hidden;
+    border: 1px solid #ebe7de;
+    border-radius: 15px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06), 0 1px 2px rgba(42, 49, 42, 0.04);
+  }
+
+  .working-view > .process-ladder-panel {
+    display: flex;
+    flex-direction: column;
+    padding: 14px;
+  }
+
+  .working-view .process-ladder-panel h2 {
+    display: block;
+    margin-bottom: 12px;
+    font-size: 14px;
+  }
+
+  .working-view .process-ladder {
+    flex: 1;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .working-view .process-ladder-step {
+    min-height: 28px;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .working-view .process-marker {
+    width: 18px;
+    height: 18px;
+    font-size: 9px;
+  }
+
+  .working-view .process-step-name {
+    font-size: 12px;
+  }
+
+  .working-view .process-state-label {
+    padding: 3px 8px;
+    font-size: 10px;
+  }
+
+  .working-view > .external-tracking-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 132px minmax(0, 1fr);
+    align-content: stretch;
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .working-view .external-tracking-panel .route-preview {
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    height: 132px;
+    margin: 0;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper,
+  .working-view .external-tracking-panel .mobile-activity-grid {
+    display: none;
+  }
+
+  .external-tracking-heading {
+    display: none;
+  }
+
+  .working-view > .dashboard-action-row {
+    height: auto;
+    min-height: 0;
+  }
+}
+
+.simple-console-working.has-console-error {
+  grid-template-rows: 58px auto minmax(0, 1fr);
+}
+
+.activity-log-wrapper .rescue-plan-history li {
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: start;
+  gap: 5px;
+}
+
+.activity-entry-content {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.activity-entry-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 650;
+}
+
+.activity-entry-content p {
+  margin: 0;
+  color: #64736a;
+  font-size: 10px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.mobile-weather-status {
+  display: none;
+}
+
+.agent-reply-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 27, 21, 0.48);
+}
+
+.agent-reply-dialog {
+  display: grid;
+  width: min(440px, 100%);
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid #dfe7e1;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24);
+}
+
+.agent-reply-dialog h2,
+.agent-reply-dialog p {
+  margin: 0;
+}
+
+.agent-reply-dialog p {
+  color: #435149;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agent-reply-dialog button {
+  justify-self: end;
+}
+
+@media (min-width: 768px) {
+  .simple-console-working.has-console-error {
+    grid-template-rows: 58px auto minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .simple-console-working.has-console-error {
+    grid-template-rows: 76px auto minmax(0, 1fr);
+  }
+
+  .simple-console-working .simple-global-error {
+    position: relative;
+    z-index: 10;
+    padding: 8px 14px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .working-view > .external-tracking-panel {
+    grid-template-rows: auto 104px minmax(48px, 0.65fr) minmax(112px, 1fr);
+    gap: 8px;
+  }
+
+  .working-view .external-tracking-heading {
+    display: block;
+    grid-column: 1;
+    grid-row: 1;
+    font-size: 11px;
+  }
+
+  .working-view .external-tracking-heading strong {
+    display: block;
+  }
+
+  .working-view .external-tracking-panel .route-preview {
+    grid-row: 2;
+    height: 104px;
+  }
+
+  .working-view .external-tracking-panel .partner-status-list {
+    grid-row: 3;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper {
+    grid-row: 4;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper {
+    display: flex;
+    grid-column: 1;
+    grid-row: 3;
+    min-height: 0;
+    flex: initial;
+    gap: 5px;
+    overflow: hidden;
+    border-top: 1px solid #edf1ee;
+    padding-top: 7px;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper > strong {
+    display: block;
+    font-size: 9px;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper .rescue-plan-history {
+    display: grid;
+    flex: 1;
+    gap: 6px;
+    min-height: 0;
+    margin: 0;
+    padding: 0 2px 0 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 0;
+  }
+
+  .working-view .external-tracking-panel .activity-log-wrapper .rescue-plan-history li {
+    grid-template-columns: 12px minmax(0, 1fr);
+    gap: 5px;
+    font-size: 9px;
+  }
+
+  .working-view .external-tracking-panel .activity-entry-content p {
+    font-size: 9px;
+  }
+
+  .working-view .external-tracking-panel .mobile-activity-grid {
+    display: none;
+  }
+
+  .working-view > .dashboard-action-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: 96px auto;
+    grid-template-areas:
+      "ask ask"
+      "agent weather";
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .working-view .console-surprise-details {
+    grid-area: ask;
+    display: flex;
+    height: 96px;
+    min-height: 96px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 7px;
+    padding: 10px 12px;
+    border: 1px solid #ebe7de;
+    border-radius: 15px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .console-surprise-details h2 {
+    display: flex;
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .working-view .console-surprise-form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+
+  .working-view .console-surprise-form input {
+    height: 38px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .working-view .console-surprise-form button {
+    height: 38px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+
+  .working-view .agent-action-list {
+    grid-area: agent;
+    display: flex;
+    width: 100%;
+    min-height: 180px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .working-view .agent-status-heading {
+    display: block;
+  }
+
+  .working-view .agent-status-title {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .working-view .agent-status-title h2 {
+    font-size: 11px;
+  }
+
+  .working-view .agent-status-steps {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .working-view .agent-status-steps li {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    height: auto;
+    min-height: 20px;
+  }
+
+  .working-view .agent-status-steps li > span:last-child {
+    display: block;
+    font-size: 10px;
+  }
+
+  .working-view .agent-node-icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .working-view .mobile-weather-status {
+    grid-area: weather;
+    display: grid;
+    min-width: 0;
+    min-height: 180px;
+    grid-template-rows: auto minmax(44px, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid #ebe7de;
+    border-radius: 15px;
+    background: linear-gradient(180deg, #eff4f6 0%, #f8fbfc 100%);
+    box-shadow: 0 3px 12px rgba(42, 49, 42, 0.06);
+  }
+
+  .working-view .mobile-weather-status .weather-card-heading {
+    width: 100%;
+  }
+
+  .working-view .mobile-weather-status .weather-caption {
+    width: 100%;
+    font-size: 10px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 767px) {
+  .simple-header-actions .demo-controls-button {
+    width: 40px;
+    min-width: 40px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0;
+  }
+
+  .simple-header-actions .demo-controls-button span {
+    display: none;
+  }
+
+  .demo-controls-icon {
+    display: inline-block;
   }
 }

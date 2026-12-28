@@ -13,6 +13,16 @@ export function getPublicBaseUrl(): string {
 export const portalCapabilityStorageKey = (batchId: string) => `surplusops.portal-capabilities.${batchId}`
 export const portalCapabilitiesUpdatedEvent = 'surplusops:portal-capabilities-updated'
 const demoAdminTokenStorageKey = 'surplusops.demo-admin-token'
+const sessionJobStorageKey = 'surplusops.session-job-id'
+let sessionJobCreation: Promise<DemoJob> | null = null
+
+export function getSessionDemoJobId(): string | null {
+  return window.sessionStorage.getItem(sessionJobStorageKey)
+}
+
+export function setSessionDemoJobId(batchId: string): void {
+  window.sessionStorage.setItem(sessionJobStorageKey, batchId)
+}
 
 export function isDemoAdminTokenRequired(): boolean {
   return (window as Window & {
@@ -119,7 +129,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function getRecipientHandoverDetails(batchId: string) {
-  return request<{ pickup_code: string; delivery_pin: string }>(`/api/jobs/${encodeURIComponent(batchId)}/handover-credentials`, { cache: 'no-store' })
+  const scope = window.location.pathname.includes('charity')
+    ? 'charity'
+    : window.location.pathname.includes('food-bank') ? 'food_bank' : 'organiser'
+  return request<{ pickup_code: string; delivery_pin: string }>(
+    `/api/jobs/${encodeURIComponent(batchId)}/handover-credentials`,
+    { cache: 'no-store', headers: portalAuthorizationHeaders(batchId, scope) },
+  )
 }
 
 export function getRecipientDeliveryPin(batchId: string) {
@@ -194,12 +210,13 @@ export function deleteFoodEvent(eventId: string) {
   return request<{ deleted: boolean; event_id: string }>(`/api/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' })
 }
 
-export function selectFoodEvent(eventId: string) {
-  return request<DemoJob>(`/api/events/${encodeURIComponent(eventId)}/select`, { method: 'POST' })
+export function selectFoodEvent(eventId: string, batchId?: string) {
+  const query = batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ''
+  return request<DemoJob>(`/api/events/${encodeURIComponent(eventId)}/select${query}`, { method: 'POST' })
 }
 
-export function analyzeEventLeftovers(eventId: string, payload: { photo_name: string; photo_base64: string; voice_note?: string; served_status: 'untouched' | 'some_served' | 'unknown' }) {
-  return request<EventAnalysis>(`/api/events/${encodeURIComponent(eventId)}/analyze`, {
+export function analyzeEventLeftovers(eventId: string, batchId: string, payload: { photo_name: string; photo_base64: string; voice_note?: string; served_status: 'untouched' | 'some_served' | 'unknown' }) {
+  return request<EventAnalysis>(`/api/events/${encodeURIComponent(eventId)}/analyze?batch_id=${encodeURIComponent(batchId)}`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })
@@ -207,6 +224,14 @@ export function analyzeEventLeftovers(eventId: string, payload: { photo_name: st
 
 export function getJob(batchId: string) {
   return request<DemoJob>(`/api/jobs/${encodeURIComponent(batchId)}`)
+}
+
+export function createDemoJob() {
+  if (!sessionJobCreation) {
+    sessionJobCreation = request<DemoJob>('/api/jobs', { method: 'POST' })
+      .finally(() => { sessionJobCreation = null })
+  }
+  return sessionJobCreation
 }
 
 export function getHotelRecord(jobId: string) {
@@ -248,10 +273,11 @@ export function sendPartnerReply(batchId: string, partner: 'food_bank' | 'charit
 }
 
 export function sendSurpriseUpdate(batchId: string, text: string) {
-  return request<{ decision: Record<string, unknown>; job?: DemoJob }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
+  const actor = portalScopeForCurrentPage()
+  return request<{ decision: Record<string, unknown>; job?: DemoJob; reply: string }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
     method: 'POST',
-    body: JSON.stringify({ text }),
-    headers: portalAuthorizationHeaders(batchId, portalScopeForCurrentPage()),
+    body: JSON.stringify({ text, actor }),
+    headers: portalAuthorizationHeaders(batchId, actor),
   })
 }
 

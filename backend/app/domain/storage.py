@@ -659,8 +659,6 @@ def list_events(batch_id: str, limit: int | None = 100) -> list[dict[str, Any]]:
 
 def save_job(batch_id: str, snapshot: dict[str, Any], active: bool = True) -> None:
     with _lock, _connect() as connection:
-        if active:
-            connection.execute("UPDATE demo_jobs SET active = 0")
         connection.execute(
             """
             INSERT INTO demo_jobs(batch_id, snapshot_json, active, updated_at)

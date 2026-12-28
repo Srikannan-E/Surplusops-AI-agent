@@ -113,6 +113,7 @@ class MenuExtractRequest(StrictModel):
 
 
 class EventAnalyzeRequest(StrictModel):
+    batch_id: str | None = Field(default=None, min_length=4, max_length=80)
     photo_name: str = Field(min_length=1, max_length=200)
     photo_base64: str = Field(default="", max_length=12000000)
     voice_note: str = Field(default="", max_length=500)

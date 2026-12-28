@@ -17,7 +17,7 @@ from app.domain.storage import (
     verify_event_chain,
 )
 
-RecordVariant = Literal["donation", "compost", "combined", "no_surplus"]
+RecordVariant = Literal["donation", "compost", "combined", "no_surplus", "closed"]
 
 
 class RecordModel(BaseModel):
@@ -78,6 +78,8 @@ KEY_TIMELINE_EVENTS = {
     "COMPOST_CONFIRMED",
     "AUDIT_SEALED",
     "WINDOW_EXPIRED",
+    "WINDOW_EXPIRED_DECISION",
+    "RESCUE_CLOSED",
     "ESCALATED",
     "HUMAN_TAKEOVER",
     "HUMAN_CONFIRMED",
@@ -299,6 +301,7 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
     no_surplus = job.get("outcome") == "no_surplus" or (
         end_service is not None and _event_payload(end_service).get("outcome") == "nothing_left"
     )
+    closed_without_compost = job.get("outcome") == "window_expired_closed_without_compost"
 
     placed_allocations = [item for item in allocations if _allocation_is_placed(item, events)]
     human_allocations = [item for item in placed_allocations if item.get("recipient_id") != "recipient-compost"]
@@ -323,11 +326,14 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
             composted_kg = confirmed_kg
     human_takeover = job.get("human_takeover") is True or _event(events, "HUMAN_TAKEOVER") is not None
     manual_kg = max(0.0, confirmed_kg - donated_kg - composted_kg) if human_takeover else 0.0
-    variance = round(confirmed_kg - donated_kg - composted_kg - manual_kg, 3)
+    unresolved_kg = confirmed_kg if closed_without_compost else 0.0
+    variance = round(confirmed_kg - donated_kg - composted_kg - manual_kg - unresolved_kg, 3)
     reconciles = abs(variance) < 0.001
 
     if no_surplus:
         resolved_variant: RecordVariant = "no_surplus"
+    elif closed_without_compost:
+        resolved_variant = "closed"
     elif variant == "auto":
         if donated_kg and composted_kg:
             resolved_variant = "combined"
@@ -337,7 +343,7 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
             resolved_variant = "compost"
     elif variant == "no_surplus":
         raise ValueError("The no_surplus variant is only available after a no-surplus outcome.")
-    elif variant in {"donation", "compost", "combined"}:
+    elif variant in {"donation", "compost", "combined", "closed"}:
         resolved_variant = variant
     else:
         raise ValueError(f"Unknown record variant: {variant}")
@@ -386,6 +392,9 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
         for row in food_rows:
             row["confirmed_quantity_kg"] = round(composted_kg / max(1, len(food_rows)), 3)
             row["outcome"] = "composted"
+    if closed_without_compost:
+        for row in food_rows:
+            row["outcome"] = "rescue closed; disposal not confirmed"
     for row in food_rows:
         if row.get("confirmed_quantity_kg") == 0:
             row["confirmed_quantity_kg"] = None
@@ -559,6 +568,7 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
         if event["event_type"] not in {
             "ITEMS_PROPOSED", "CHEF_CONFIRMED", "SURPLUS_CONFIRMED", "POLICY_BLOCK",
             "ESCALATED", "HUMAN_TAKEOVER", "OFFER_DECLINED", "WINDOW_EXPIRED",
+            "WINDOW_EXPIRED_DECISION", "RESCUE_CLOSED",
             "HUMAN_CONFIRMED", "HUMAN_REJECTED", "OFFER_ACCEPTED", "OFFER_PARTIALLY_ACCEPTED",
             "RESCUE_PLAN_CANCELLED", "RESCUE_REVOKED", "SAFE_DISPOSAL_FALLBACK",
             "INSPECTION_RESULT", "ALLOCATION_FAILED",
@@ -624,6 +634,12 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
                 _event(events, "WINDOW_EXPIRED") is not None
                 if window_event is not None else "not recorded"
             ),
+            "window_expired_at": _local_time(_event(events, "WINDOW_EXPIRED").get("created_at"), zone) if _event(events, "WINDOW_EXPIRED") else "not recorded",
+            "expired_window_decision": (
+                "compost collection approved" if _event_payload(_event(events, "WINDOW_EXPIRED_DECISION")).get("accept_compost") is True
+                else "closed without compost" if _event(events, "WINDOW_EXPIRED_DECISION") else "not recorded"
+            ),
+            "expired_window_decided_at": _local_time(_event(events, "WINDOW_EXPIRED_DECISION").get("created_at"), zone) if _event(events, "WINDOW_EXPIRED_DECISION") else "not recorded",
             "human_alert_at": _local_time(_event(events, "ESCALATED").get("created_at"), zone) if _event(events, "ESCALATED") else "not recorded",
             "human_alert_threshold": _event_payload(_event(events, "ESCALATED")).get("threshold", "not recorded"),
             "human_takeover_at": _local_time(_event(events, "HUMAN_TAKEOVER").get("created_at"), zone) if _event(events, "HUMAN_TAKEOVER") else "not recorded",
@@ -640,6 +656,7 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
             "donated_kg": round(donated_kg, 3),
             "composted_kg": round(composted_kg, 3),
             "manual_kg": round(manual_kg, 3),
+            "unresolved_kg": round(unresolved_kg, 3),
             "reconciles": reconciles,
             "variance_kg": variance,
             "meals_estimate": round(donated_kg / meal_rate, 1) if meal_rate > 0 else None,

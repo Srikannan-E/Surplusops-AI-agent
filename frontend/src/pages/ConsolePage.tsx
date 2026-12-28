@@ -47,6 +47,7 @@ const getConsoleState = (job: DemoJob): ConsoleState =>
 
 const getOutcome = (job: DemoJob) =>
   job.outcome === 'no_surplus' ? 'no_surplus'
+    : job.outcome === 'window_expired_closed_without_compost' ? 'closed'
     : job.events.some((e) => e.type === 'COMPOST_CONFIRMED') ? 'compost'
       : job.events.some((e) => e.type === 'DELIVERY_CONFIRMED') ? 'delivered' : 'human'
 
@@ -109,7 +110,7 @@ function timerPaint(remainingSeconds: number) {
 
 function useLiveRemainingSeconds(job: DemoJob) {
   const [tick, setTick] = useState(0)
-  const stopped = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) || job.cancelled
+  const stopped = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER', 'WINDOW_EXPIRED'].includes(job.status) || job.cancelled
   useEffect(() => {
     if (stopped) return
     const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
@@ -140,6 +141,14 @@ function rescueHero(job: DemoJob) {
       mobile: 'Food Rescue',
       caption: 'Collection code is ready to share',
       mobileCaption: 'Visual timer',
+    }
+  }
+  if (job.status === 'WINDOW_EXPIRED') {
+    return {
+      title: 'Food safety window expired',
+      mobile: 'Safety time over',
+      caption: 'Human-food donation is no longer safe. Choose compost collection or close this rescue.',
+      mobileCaption: 'Choose compost or close the rescue',
     }
   }
   if (job.status === 'PICKED_UP') {
@@ -1525,7 +1534,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
   const weatherOutput = weatherEvent?.payload.outputs as Record<string, unknown> | undefined
   const externalTracking = job.external_tracking ?? []
   const history = job.events.filter((e) =>
-    ['OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED', 'REPLAN', 'COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED', 'RESCUE_PLAN_CANCELLED', 'COMPOST_REQUESTED', 'COMPOST_CONFIRMED', 'ESCALATED', 'HUMAN_TAKEOVER', 'JUDGEMENT_SURPRISE_UPDATE', 'SAFETY_DETAILS_NOT_PROVIDED'].includes(e.type),
+    ['OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED', 'REPLAN', 'COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED', 'RESCUE_PLAN_CANCELLED', 'COMPOST_REQUESTED', 'COMPOST_CONFIRMED', 'ESCALATED', 'HUMAN_TAKEOVER', 'WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED', 'JUDGEMENT_SURPRISE_UPDATE', 'SAFETY_DETAILS_NOT_PROVIDED'].includes(e.type),
   ).slice(-8).reverse()
 
   const timer = timerPaint(remaining)
@@ -1553,6 +1562,8 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
   const humanEscalated = hasEvent('ESCALATED', 'HUMAN_TAKEOVER')
   const compostConfirmed = hasEvent('COMPOST_CONFIRMED')
   const rescueFinished = job.status === 'SEALED'
+  const expiredDecisionPending = job.status === 'WINDOW_EXPIRED'
+    && !job.events.some((event) => event.type === 'WINDOW_EXPIRED_DECISION')
   const agentStatusSteps = [
     { label: 'Recipients', icon: Users, done: recipientComplete, current: !recipientComplete, detail: recipientStarted ? 'Recipient options and offer activity are recorded.' : 'Waiting for recipient ranking.' },
     { label: 'Plan', icon: Route, done: recipientComplete && planStarted, current: recipientComplete && !planStarted, detail: planStarted ? 'Plan and policy decisions are recorded.' : 'Waiting for recipient decisions.' },
@@ -1570,6 +1581,8 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
     if (event.type === 'COLLECTION_DISPATCHED' || event.type === 'PICKUP_CONFIRMED') return 'Pickup'
     if (event.type === 'DELIVERY_CONFIRMED') return 'Delivered'
     if (event.type === 'RESCUE_PLAN_CANCELLED') return 'Cancelled'
+    if (event.type === 'WINDOW_EXPIRED' || event.type === 'WINDOW_EXPIRED_DECISION') return 'Expired'
+    if (event.type === 'RESCUE_CLOSED') return 'Closed'
     if (event.type === 'COMPOST_REQUESTED' || event.type === 'COMPOST_CONFIRMED') return 'Compost'
     if (event.type === 'ESCALATED' || event.type === 'HUMAN_TAKEOVER') return 'Human'
     if (event.type === 'SAFETY_DETAILS_NOT_PROVIDED') return 'Safety details'
@@ -1589,6 +1602,14 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
         : service === 'logistics' ? 'Logistics Partner'
           : service === 'food-bank' ? 'UAE Food Bank'
             : name.replace(/\s*\(simulated\)/gi, '')
+
+  const decideExpiredWindow = async (acceptCompost: boolean) => {
+    try {
+      await command('WINDOW_EXPIRED_DECISION', 'organiser', { accept_compost: acceptCompost })
+    } catch (cause) {
+      onAgentError(cause instanceof Error ? cause.message : 'Could not save the expired-window decision.')
+    }
+  }
 
   return (
     <main className={`simple-main working-view${safetyWindowClosedAtIntake ? ' has-expired-window' : ''}`}>
@@ -1623,7 +1644,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
       <ProcessLadder job={job} />
 
       {/* Row 2 Center: Logistics & Route */}
-      <section className="external-tracking-panel" aria-label="Accepted service locations">
+      <section className={`external-tracking-panel${expiredDecisionPending ? ' has-expired-prompt' : ''}`} aria-label="Accepted service locations">
         <div className="external-tracking-heading"><strong>Logistics &amp; Route</strong></div>
         <div className="route-preview" aria-label="Pickup and destination map links">
           <svg aria-hidden="true" viewBox="0 0 360 92" preserveAspectRatio="xMidYMid slice">
@@ -1635,6 +1656,17 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
           <a aria-label={`Open pickup map for ${pickupLocationLabel}`} href={`https://maps.google.com/?q=${encodeURIComponent(pickupLocation)}`} rel="noreferrer" target="_blank" title={pickupLocationLabel}><MapPin size={14} /></a>
           <a aria-label={`Open destination map for ${destinationLocationLabel}`} className="route-destination" href={`https://maps.google.com/?q=${encodeURIComponent(destinationLocation)}`} rel="noreferrer" target="_blank" title={destinationLocationLabel}><MapPin size={14} /></a>
         </div>
+
+        {expiredDecisionPending && (
+          <section className="expired-window-decision" aria-label="Expired safety window decision" role="alert">
+            <strong>Safety time is over</strong>
+            <p>This food can no longer be donated for people to eat. Should I request compost collection, or close this rescue?</p>
+            <div>
+              <button className="simple-primary" disabled={pending} onClick={() => void decideExpiredWindow(true)} type="button">Request compost</button>
+              <button className="simple-secondary" disabled={pending} onClick={() => void decideExpiredWindow(false)} type="button">Close rescue</button>
+            </div>
+          </section>
+        )}
 
         <ol className="partner-status-list" aria-label="Partner status">
           {externalTracking.length ? [...externalTracking].reverse().map((item) => {
@@ -1687,6 +1719,9 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                     </div>
                     {event.type === 'JUDGEMENT_SURPRISE_UPDATE' && (
                       <p>{String(event.payload.reply ?? event.summary)}</p>
+                    )}
+                    {['WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED'].includes(event.type) && (
+                      <p>{String(event.payload.reason ?? event.summary)}</p>
                     )}
                     {event.type === 'SAFETY_DETAILS_NOT_PROVIDED' && (
                       <p>{String(event.payload.message ?? event.summary)}</p>
@@ -1899,6 +1934,7 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
         <h1>
           {delivered ? `${job.estimated_weight_kg} kg reached people tonight`
             : outcome === 'compost' ? 'Composted. No safe home was found in time. Record saved.'
+              : outcome === 'closed' ? 'Rescue closed. No compost collection was requested.'
               : outcome === 'no_surplus' ? 'No surplus remained.'
                 : 'A person stepped in to handle this rescue.'}
         </h1>

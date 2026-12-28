@@ -209,7 +209,7 @@ export type HotelRecordData = {
   generated_at: string
   template_version: string
   status: string
-  variant: 'donation' | 'compost' | 'combined' | 'no_surplus'
+  variant: 'donation' | 'compost' | 'combined' | 'no_surplus' | 'closed'
   simulation_mode: boolean
   venue: Record<string, unknown>
   food_summary: Array<Record<string, unknown>>
@@ -293,6 +293,7 @@ export type JobCommandType =
   | 'COMPOST_ACCEPTED'
   | 'COMPOST_SCHEDULED'
   | 'COMPOST_CONFIRMED'
+  | 'WINDOW_EXPIRED_DECISION'
   | 'HUMAN_TAKEOVER'
   | 'DEMO_CLOCK_CHANGED'
   | 'SCENARIO_SELECTED'

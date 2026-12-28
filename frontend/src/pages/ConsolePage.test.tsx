@@ -780,6 +780,23 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByRole('button', { name: 'Start another' })).toBeTruthy()
   })
 
+  it('records a closed expired rescue without implying compost was requested', () => {
+    setJob(makeJob({
+      status: 'SEALED',
+      outcome: 'window_expired_closed_without_compost',
+      events: [
+        makeEvent('WINDOW_EXPIRED', 'Food safety window expired.'),
+        makeEvent('WINDOW_EXPIRED_DECISION', 'Organiser declined compost.'),
+        makeEvent('RESCUE_CLOSED', 'Rescue closed without compost.'),
+        makeEvent('AUDIT_SEALED', 'Audit sealed.'),
+      ],
+    }))
+    render(<ConsolePage />)
+
+    expect(screen.getByRole('heading', { name: 'Rescue closed. No compost collection was requested.' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Download record' })).toBeTruthy()
+  })
+
   it('shows the server-built record identifier and links to its PDF', async () => {
     setJob(makeJob({ status: 'ACCEPTED', current_tier: 1, selected_recipient: 'uae-food-bank' }))
     render(<ConsolePage />)
@@ -844,6 +861,53 @@ describe('ConsolePage three-state presentation', () => {
     const notice = screen.getByRole('note')
     expect(notice.textContent).toContain(`The event start time recorded by the agent was ${expectedTime}.`)
     expect(notice.textContent).toContain('only compost collection can proceed')
+  })
+
+  it('asks the organiser to choose compost or close after the active safety window expires', async () => {
+    const job = makeJob({
+      status: 'WINDOW_EXPIRED',
+      cancelled: true,
+      remaining_safe_seconds: 0,
+      events: [
+        makeEvent('WINDOW_EXPIRED', 'The food safety window expired before collection.'),
+      ],
+    })
+    const command = setJob(job)
+    render(<ConsolePage />)
+
+    expect(screen.getByText('Safety time is over')).toBeTruthy()
+    expect(screen.getByText(/Should I request compost collection, or close this rescue/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Request compost' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith('WINDOW_EXPIRED_DECISION', 'organiser', { accept_compost: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close rescue' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith('WINDOW_EXPIRED_DECISION', 'organiser', { accept_compost: false }))
+  })
+
+  it('keeps route details and recent rescue activity in separate scroll areas', () => {
+    setJob(makeJob({
+      status: 'OFFERING',
+      external_tracking: [
+        {
+          service: 'food-bank',
+          name: 'UAE Food Bank',
+          status: 'requested',
+          pickup_location: 'Venue',
+          destination_location: 'Food Bank hub',
+          eta_min: 20,
+        },
+      ],
+      events: [
+        { ...makeEvent('OFFER_SENT', 'The Food Bank offer was sent.'), id: 1, seq: 1 },
+        { ...makeEvent('OFFER_DECLINED', 'The Food Bank declined the offer.'), id: 2, seq: 2 },
+      ],
+    }))
+    render(<ConsolePage />)
+
+    const routeDetails = screen.getByRole('list', { name: 'Partner status' })
+    const recentActivity = screen.getByRole('region', { name: 'Recent rescue activity' })
+    expect(routeDetails.closest('.external-tracking-panel')).toBe(recentActivity.closest('.external-tracking-panel'))
+    expect(recentActivity.querySelector('.rescue-plan-history')).toBeTruthy()
+    expect(routeDetails).not.toBe(recentActivity.querySelector('.rescue-plan-history'))
   })
 
   it('opens the driver portal without a static code and requires per-job handover codes', async () => {

@@ -1,9 +1,11 @@
 import base64
+import asyncio
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
@@ -11,6 +13,7 @@ from PIL import Image
 from app.domain import storage
 from app.domain.capabilities import create_portal_capabilities
 from app.domain.models import RescueRunRequest
+from app.domain.record import build_record
 from app.agent_tools import PolicyBlocked, execute_tool, parse_menu, policy_gate
 from app.ai.router import ai_router
 from app.ai.judgement import PartnerReply, SurpriseUpdate
@@ -955,21 +958,22 @@ class RescueWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(outcome.status_code, 200)
 
-        confirmed = self.job_command(
-            batch_id,
-            "description-intake-confirmation",
-            "CHEF_CONFIRMED",
-            "chef",
-            {
-                "dishes": ["Vegetable biryani"],
-                "photo_name": "voice-description",
-                "intake_method": "description",
-                "voice_note": "Three trays of rice remain in the back of house.",
-                "untouched_confirmed": True,
-                "handling_history_confirmed": True,
-                "estimated_weight_kg": 8,
-            },
-        )
+        with patch.object(main_app, "_validate_food_description_with_ai"):
+            confirmed = self.job_command(
+                batch_id,
+                "description-intake-confirmation",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "dishes": ["Vegetable biryani"],
+                    "photo_name": "voice-description",
+                    "intake_method": "description",
+                    "voice_note": "Three trays of rice remain in the back of house.",
+                    "untouched_confirmed": True,
+                    "handling_history_confirmed": True,
+                    "estimated_weight_kg": 8,
+                },
+            )
 
         self.assertEqual(confirmed.status_code, 200)
         self.assertEqual(confirmed.json()["status"], "OFFERING")
@@ -991,21 +995,22 @@ class RescueWorkflowTests(unittest.TestCase):
             {"outcome": "some_left"},
         )
 
-        confirmed = self.job_command(
-            batch_id,
-            "unknown-safety-confirmation",
-            "CHEF_CONFIRMED",
-            "chef",
-            {
-                "dishes": ["Vegetable biryani"],
-                "photo_name": "voice-description",
-                "intake_method": "description",
-                "voice_note": "Vegetable biryani",
-                "untouched_confirmed": False,
-                "handling_history_confirmed": False,
-                "estimated_weight_kg": 8,
-            },
-        )
+        with patch.object(main_app, "_validate_food_description_with_ai"):
+            confirmed = self.job_command(
+                batch_id,
+                "unknown-safety-confirmation",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "dishes": ["Vegetable biryani"],
+                    "photo_name": "voice-description",
+                    "intake_method": "description",
+                    "voice_note": "Vegetable biryani",
+                    "untouched_confirmed": False,
+                    "handling_history_confirmed": False,
+                    "estimated_weight_kg": 8,
+                },
+            )
 
         self.assertEqual(confirmed.status_code, 200)
         job_events = confirmed.json()["events"]
@@ -1022,6 +1027,68 @@ class RescueWorkflowTests(unittest.TestCase):
             "Food handling history is known",
         ])
         self.assertIn("not provided", acknowledgement["payload"]["message"])
+
+    def test_non_food_description_is_rejected_before_rescue_start(self):
+        job = self.client.get("/api/jobs/active").json()
+        response_result = SimpleNamespace(
+            content={"is_food_description": False, "dishes": []},
+            provider="gemini",
+            fallback_reason="",
+        )
+        with patch.object(main_app.ai_router, "chat", return_value=response_result):
+            response = self.job_command(
+                job["batch_id"],
+                "random-description-confirmation",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "dishes": ["Vegetable biryani"],
+                    "photo_name": "voice-description",
+                    "intake_method": "description",
+                    "voice_note": "My phone is blue and the weather is nice.",
+                    "untouched_confirmed": True,
+                    "handling_history_confirmed": True,
+                    "estimated_weight_kg": 8,
+                },
+            )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("actual surplus food dish", response.json()["detail"])
+        self.assertEqual(storage.get_job(job["batch_id"])["status"], "DRAFT")
+
+    def test_food_description_fails_closed_when_ai_provider_is_unavailable(self):
+        job = self.client.get("/api/jobs/active").json()
+        response_result = SimpleNamespace(
+            content={"is_food_description": True, "dishes": [{"name": "biryani", "evidence": "biryani"}]},
+            provider="fallback",
+            fallback_reason="nvidia: request timed out; gemini: not configured",
+        )
+        with patch.object(main_app.ai_router, "chat", return_value=response_result):
+            response = self.job_command(
+                job["batch_id"],
+                "offline-description-confirmation",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "dishes": ["Vegetable biryani"],
+                    "photo_name": "voice-description",
+                    "intake_method": "description",
+                    "voice_note": "Two trays of biryani.",
+                    "untouched_confirmed": True,
+                    "handling_history_confirmed": True,
+                    "estimated_weight_kg": 8,
+                },
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("could not be checked by AI", response.json()["detail"])
+        self.assertEqual(storage.get_job(job["batch_id"])["status"], "DRAFT")
+
+    def test_food_description_ai_accepts_exact_food_evidence(self):
+        with patch.object(main_app.ai_router, "chat", return_value=SimpleNamespace(
+            content={"is_food_description": True, "dishes": [{"name": "biryani", "evidence": "two trays of biryani"}]},
+            provider="gemini",
+            fallback_reason="",
+        )):
+            main_app._validate_food_description_with_ai("We have two trays of biryani left.", "DEMO-TEST-AI")
 
     def test_additional_food_requires_explicit_chef_confirmation(self):
         _seed_demo_event()
@@ -1529,26 +1596,27 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_quick_rescue_uses_entered_details_without_event_menu(self):
         job = self.client.get("/api/jobs/active").json()
-        response = self.job_command(
-            job["batch_id"],
-            "quick-rescue-no-menu-01",
-            "CHEF_CONFIRMED",
-            "chef",
-            {
-                "quick_rescue": True,
-                "dishes": ["Cooked rice", "Fresh salad"],
-                "photo_name": "quick-rescue-no-menu",
-                "untouched_confirmed": True,
-                "handling_history_confirmed": True,
-                "estimated_weight_kg": 7.5,
-                "event_name": "Small community gathering",
-                "venue_name": "Community hall",
-                "contact": "Event organiser · +971 50 000 0000",
-                "pickup_location": "Community hall service entrance",
-                "pickup_location_coordinates": {"latitude": 25.2048, "longitude": 55.2708},
-                "food_description": "Untouched trays of cooked rice and fresh salad.",
-            },
-        )
+        with patch.object(main_app, "_validate_food_description_with_ai"):
+            response = self.job_command(
+                job["batch_id"],
+                "quick-rescue-no-menu-01",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "quick_rescue": True,
+                    "dishes": ["Cooked rice", "Fresh salad"],
+                    "photo_name": "quick-rescue-no-menu",
+                    "untouched_confirmed": True,
+                    "handling_history_confirmed": True,
+                    "estimated_weight_kg": 7.5,
+                    "event_name": "Small community gathering",
+                    "venue_name": "Community hall",
+                    "contact": "Event organiser · +971 50 000 0000",
+                    "pickup_location": "Community hall service entrance",
+                    "pickup_location_coordinates": {"latitude": 25.2048, "longitude": 55.2708},
+                    "food_description": "Untouched trays of cooked rice and fresh salad.",
+                },
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["event_id"], "")
         self.assertEqual(response.json()["venue_name"], "Community hall")
@@ -2052,9 +2120,11 @@ class RescueWorkflowTests(unittest.TestCase):
         storage.save_job(batch_id, expired_job)
 
         updated = self.client.get(f"/api/jobs/{batch_id}").json()
-        self.assertEqual(updated["status"], "COMPOST_REQUESTED")
+        self.assertEqual(updated["status"], "WINDOW_EXPIRED")
         self.assertTrue(updated["cancelled"])
-        self.assertTrue(any(event["type"] == "WINDOW_EXPIRED" for event in updated["events"]))
+        expired_event = next(event for event in updated["events"] if event["type"] == "WINDOW_EXPIRED")
+        self.assertTrue(expired_event["payload"]["compost_decision_required"])
+        self.assertTrue(expired_event["payload"]["expired_at"])
         self.assertEqual(
             {item["service"]: item["status"] for item in updated["external_tracking"]}["logistics"],
             "cancelled",
@@ -2065,6 +2135,15 @@ class RescueWorkflowTests(unittest.TestCase):
                 record["status"] == "SIMULATED_CANCELLED" and record["payload"]["batch_id"] == batch_id
                 for record in self.client.get(f"/api/services/{service}/requests").json()
             ))
+        compost_decision = self.job_command(
+            batch_id,
+            "accept-compost-after-expiry",
+            "WINDOW_EXPIRED_DECISION",
+            "organiser",
+            {"accept_compost": True},
+        )
+        self.assertEqual(compost_decision.json()["status"], "COMPOST_REQUESTED")
+        self.assertTrue(any(event["type"] == "COMPOST_REQUESTED" for event in compost_decision.json()["events"]))
         pickup = self.job_command(
             batch_id,
             "pickup-expiry-key",
@@ -2073,6 +2152,116 @@ class RescueWorkflowTests(unittest.TestCase):
             {"temperature_c": 4.0},
         )
         self.assertEqual(pickup.status_code, 409)
+
+    def test_intake_with_expired_window_waits_for_organiser_compost_decision(self):
+        job = self.client.get("/api/jobs/active").json()
+        batch_id = job["batch_id"]
+
+        def initialize_expired_window(target_job, event, weather):
+            target_job["remaining_safe_seconds"] = 0
+            target_job["clock_anchor"] = datetime.now(timezone.utc).isoformat()
+
+        with (
+            patch.object(main_app, "_validate_food_description_with_ai"),
+            patch.object(main_app, "_initialize_safe_window", side_effect=initialize_expired_window),
+        ):
+            intake = self.job_command(
+                batch_id,
+                "intake-already-expired-key",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "quick_rescue": True,
+                    "dishes": ["Cooked rice"],
+                    "untouched_confirmed": True,
+                    "handling_history_confirmed": True,
+                    "estimated_weight_kg": 4,
+                    "event_name": "Community meal",
+                    "venue_name": "Community hall",
+                    "contact": "Event organiser · +971 50 000 0000",
+                    "pickup_location": "Community hall entrance",
+                    "food_description": "Untouched cooked rice.",
+                },
+            )
+
+        self.assertEqual(intake.status_code, 200, intake.text)
+        self.assertEqual(intake.json()["status"], "WINDOW_EXPIRED")
+        self.assertTrue(intake.json()["cancelled"])
+        self.assertTrue(any(
+            event["type"] == "WINDOW_EXPIRED"
+            and event["payload"]["compost_decision_required"]
+            for event in intake.json()["events"]
+        ))
+        self.assertFalse(any(event["type"] == "COMPOST_REQUESTED" for event in intake.json()["events"]))
+        for service in ("uae-food-bank", "registered-charity"):
+            self.assertTrue(any(
+                record["status"] == "SIMULATED_CANCELLED"
+                and record["payload"]["batch_id"] == batch_id
+                for record in self.client.get(f"/api/services/{service}/requests").json()
+            ))
+
+    def test_expired_window_can_be_closed_without_compost_and_is_audited(self):
+        job = self.client.get("/api/jobs/active").json()
+        batch_id = job["batch_id"]
+        current = storage.get_job(batch_id)
+        current.update({
+            "status": "OFFERING",
+            "remaining_safe_seconds": 0,
+            "clock_anchor": "2026-11-16T08:00:00+00:00",
+            "clock_stopped_at": None,
+            "cancelled": False,
+        })
+        storage.save_job(batch_id, current)
+        expired = self.client.get(f"/api/jobs/{batch_id}").json()
+        self.assertEqual(expired["status"], "WINDOW_EXPIRED")
+
+        closed = self.job_command(
+            batch_id,
+            "close-expired-rescue",
+            "WINDOW_EXPIRED_DECISION",
+            "organiser",
+            {"accept_compost": False},
+        )
+
+        self.assertEqual(closed.json()["status"], "SEALED")
+        self.assertEqual(closed.json()["outcome"], "window_expired_closed_without_compost")
+        self.assertTrue(any(event["type"] == "RESCUE_CLOSED" for event in closed.json()["events"]))
+        self.assertTrue(any(event["type"] == "AUDIT_SEALED" for event in closed.json()["events"]))
+        decision = next(event for event in closed.json()["events"] if event["type"] == "WINDOW_EXPIRED_DECISION")
+        self.assertFalse(decision["payload"]["accept_compost"])
+        self.assertTrue(decision["payload"]["decided_at"])
+        self.assertTrue(closed.json()["audit"]["hash_chain_verified"])
+        record = build_record(batch_id)
+        self.assertEqual(record.variant, "closed")
+        self.assertEqual(record.time_and_safety["expired_window_decision"], "closed without compost")
+        self.assertTrue(record.time_and_safety["window_expired_at"])
+        self.assertTrue(record.time_and_safety["expired_window_decided_at"])
+        self.assertGreater(record.totals["unresolved_kg"], 0)
+        self.assertTrue(any(item["event"] == "RESCUE_CLOSED" for item in record.timeline))
+
+    def test_clock_scheduler_updates_each_isolated_active_rescue(self):
+        batch_ids = []
+        for _ in range(2):
+            job = self.client.post("/api/jobs").json()
+            batch_ids.append(job["batch_id"])
+            current = storage.get_job(job["batch_id"])
+            current.update({
+                "status": "OFFERING",
+                "remaining_safe_seconds": 0,
+                "clock_anchor": "2026-11-16T08:00:00+00:00",
+                "clock_stopped_at": None,
+                "cancelled": False,
+            })
+            storage.save_job(job["batch_id"], current)
+
+        with patch("app.main.asyncio.sleep", side_effect=[None, asyncio.CancelledError()]):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(main_app._demo_clock_scheduler())
+
+        self.assertEqual(
+            [storage.get_job(batch_id)["status"] for batch_id in batch_ids],
+            ["WINDOW_EXPIRED", "WINDOW_EXPIRED"],
+        )
 
     def test_live_job_refuses_acceptance_when_safe_window_cannot_cover_pickup(self):
         job = self.client.get("/api/jobs/active").json()

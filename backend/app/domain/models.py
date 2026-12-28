@@ -255,6 +255,7 @@ class JobCommand(StrictModel):
         "COMPOST_ACCEPTED",
         "COMPOST_SCHEDULED",
         "COMPOST_CONFIRMED",
+        "WINDOW_EXPIRED_DECISION",
         "HUMAN_TAKEOVER",
         "DEMO_CLOCK_CHANGED",
         "SCENARIO_SELECTED",

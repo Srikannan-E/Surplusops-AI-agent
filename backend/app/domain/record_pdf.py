@@ -206,6 +206,7 @@ def _common_summary(record: RecordData, font: str, story: list[Any]) -> None:
         "compost": "Compost Handover Record",
         "combined": "Surplus Handling Record",
         "no_surplus": "Surplus Handling Record",
+        "closed": "Rescue Closure Record",
     }[record.variant]
     story.extend([
         Paragraph(_escape(title), style["title"]),
@@ -372,7 +373,12 @@ def _render_no_surplus(record: RecordData, font: str) -> bytes:
     for label, value in record.time_and_safety.items():
         field(label.replace("_", " "), value)
     heading("Totals and estimates")
-    field("Confirmed / donated / composted / manual kg", "0 / 0 / 0 / 0")
+    field(
+        "Confirmed / donated / composted / manual / unresolved kg",
+        " / ".join(str(record.totals.get(key, 0)) for key in (
+            "confirmed_kg", "donated_kg", "composted_kg", "manual_kg", "unresolved_kg",
+        )),
+    )
     field("Meals", f"{record.totals.get('meals_estimate', 0)} (estimate)")
     field("CO2e", "not calculated")
     if not record.totals.get("reconciles"):

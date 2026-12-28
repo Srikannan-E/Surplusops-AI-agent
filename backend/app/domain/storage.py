@@ -713,6 +713,14 @@ def get_active_job() -> dict[str, Any] | None:
     return json.loads(row["snapshot_json"]) if row else None
 
 
+def list_active_jobs() -> list[dict[str, Any]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT snapshot_json FROM demo_jobs WHERE active = 1 ORDER BY updated_at DESC"
+        ).fetchall()
+    return [json.loads(row["snapshot_json"]) for row in rows]
+
+
 def save_food_event(event_id: str, event: dict[str, Any]) -> None:
     with _lock, _connect() as connection:
         connection.execute(

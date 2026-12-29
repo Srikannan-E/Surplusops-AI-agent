@@ -19,6 +19,17 @@ function emptyDraft(): EventDraft {
   return { name: '', venue: '', pickup_location: '', contact: '' }
 }
 
+function toLocalDateTime(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
+function getEventCookedAt(event: FoodEvent): string {
+  return event.cooked_at || event.start
+}
+
 export function EventHubPage() {
   const navigate = useNavigate()
   const { job } = useJobSync()
@@ -68,7 +79,7 @@ export function EventHubPage() {
       pickup_location: event.pickup_location || event.venue,
       contact: event.contact,
     })
-    setCookedAt('')
+    setCookedAt(toLocalDateTime(getEventCookedAt(event)))
     setMenuItems(event.menu_items)
     setMenuConfirmed(event.menu_items.every((item) => item.confirmed))
     setCoordinates(event.location_latitude != null && event.location_longitude != null
@@ -160,7 +171,7 @@ export function EventHubPage() {
       pickup_location: draft.pickup_location.trim(),
       location_latitude: coordinates?.latitude ?? null,
       location_longitude: coordinates?.longitude ?? null,
-      cooked_at: editing ? editing.cooked_at : cookedAt ? new Date(cookedAt).toISOString() : undefined,
+      cooked_at: editing ? getEventCookedAt(editing) : cookedAt ? new Date(cookedAt).toISOString() : undefined,
       start: editing?.start ?? now.toISOString(),
       end: editing?.end ?? new Date(now.getTime() + 4 * 60 * 60_000).toISOString(),
       guest_count: editing?.guest_count ?? 1,
@@ -241,7 +252,7 @@ export function EventHubPage() {
           <label>Person in charge · phone<input required value={draft.contact} onChange={(event) => setDraft({ ...draft, contact: event.target.value })} placeholder="Name · mobile number" /></label>
           <label className="event-location-field">Pickup address<input required value={draft.pickup_location} onChange={(event) => setDraft({ ...draft, pickup_location: event.target.value })} placeholder="Building, entrance, loading bay" /></label>
           {editing
-            ? <p className="event-readonly-detail"><strong>Food cooked at:</strong> {editing.cooked_at ? new Date(editing.cooked_at).toLocaleString() : 'Not recorded'}</p>
+            ? <label>Food cooked at<input aria-label="Food cooked at" disabled type="datetime-local" value={cookedAt} /></label>
             : <label>Food cooked at (optional)<input type="datetime-local" value={cookedAt} onChange={(event) => setCookedAt(event.target.value)} /></label>}
           <button aria-label="Capture required pickup coordinates" className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />{coordinates ? 'Refresh device location' : 'Use device location'}</button>
         </div>

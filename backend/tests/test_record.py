@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from pypdf import PdfReader
 
+from app.domain.capabilities import create_portal_capabilities
 from app.domain import record as record_domain
 from app.domain.record import DISCLAIMER, build_record
 from app.domain.record_pdf import render_pdf
@@ -260,9 +261,10 @@ class HotelRecordTests(unittest.TestCase):
             patch("app.main.get_record_pdf_cache", side_effect=lambda *key: cache.get(key)),
             patch("app.main.save_record_pdf_cache", side_effect=save_cache) as save,
         ):
-            json_record = get_hotel_record("JOB-RECORD-1")
-            first = download_hotel_record("JOB-RECORD-1")
-            second = download_hotel_record("JOB-RECORD-1")
+            authorization = f"Bearer {create_portal_capabilities('JOB-RECORD-1')['organiser']}"
+            json_record = get_hotel_record("JOB-RECORD-1", authorization=authorization)
+            first = download_hotel_record("JOB-RECORD-1", authorization=authorization)
+            second = download_hotel_record("JOB-RECORD-1", authorization=authorization)
 
         self.assertEqual(json_record, record)
         self.assertEqual(first.body, second.body)

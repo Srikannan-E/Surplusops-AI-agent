@@ -236,53 +236,26 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
           </section>
         : job.status === 'COMPOST_REQUESTED' || job.cancelled ? <section className="portal-state-card stop-state"><span className="state-symbol">!</span><h2>Offer cancelled</h2><p>Do not collect or consume. The batch has been stopped and routed away from human consumption.</p></section>
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>{job.heads_up_sent && !job.end_of_service_outcome ? 'Waiting for end of service' : 'No open offer'}</h2><p>{job.heads_up_sent ? 'The heads-up is only an estimate. A confirmed offer will appear after the chef reports actual surplus.' : 'An incoming offer will appear here when the chef confirms intake on the command console.'}</p></section>}
-      <JudgementPanel batchId={job.batch_id} partner={targetTier === 1 ? 'food_bank' : 'charity'} showReply={awaiting} />
-      <PortalSurpriseUpdatePanel batchId={job.batch_id} />
+      <RescueAgentPanel batchId={job.batch_id} partner={targetTier === 1 ? 'food_bank' : 'charity'} showPartnerDecision={awaiting} />
     </div>
   </PortalFrame>
 }
 
-function JudgementPanel({ batchId, partner, showReply = false }: {
-  batchId: string
-  partner?: 'food_bank' | 'charity' | 'compost'
-  showReply?: boolean
-}) {
-  const [replyText, setReplyText] = useState('')
-  const [pending, setPending] = useState(false)
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setPending(true)
-    setError('')
-    setMessage('')
-    try {
-      if (!partner) return
-      const result = await sendPartnerReply(batchId, partner, replyText)
-      setMessage(result.reply)
-      setReplyText('')
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The reply could not be submitted.')
-    } finally {
-      setPending(false)
-    }
-  }
-
-  if (!showReply || !partner) return null
-
-  return <section aria-label="Partner reply" className="offer-card">
-    <form onSubmit={(event) => void submit(event)}>
-      <h2>Reply with a message</h2>
-      <label className="portal-field">Your reply<textarea maxLength={1200} required value={replyText} onChange={(event) => setReplyText(event.target.value)} placeholder="For example: We can take 20 kg after 1 am, if the driver is available." /></label>
-      <button className="button button-outline portal-wide" disabled={pending || !replyText.trim()} type="submit">Ask the agent to review</button>
-    </form>
-    {message && <p role="status">{message}</p>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-  </section>
+function isRescueQuestion(text: string): boolean {
+  const normalized = text.trim()
+  return normalized.endsWith('?')
+    || /^(what|where|when|who|why|how|can i|can we|do we|does|is|are|tell me|explain|describe|could you|would you)\b/i.test(normalized)
 }
 
-function PortalSurpriseUpdatePanel({ batchId }: { batchId: string }) {
+function isOperationalUpdate(text: string): boolean {
+  return /\b(delay(?:ed)?|late|running behind|vehicle|driver|truck|weather|temperature|location changed|dish rejected|quantity changed|withdraw(?:al|ing|n)|cancel(?:led|ing)?)\b/i.test(text)
+}
+
+function RescueAgentPanel({ batchId, partner, showPartnerDecision = false }: {
+  batchId: string
+  partner?: 'food_bank' | 'charity' | 'compost'
+  showPartnerDecision?: boolean
+}) {
   const [text, setText] = useState('')
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
@@ -291,24 +264,34 @@ function PortalSurpriseUpdatePanel({ batchId }: { batchId: string }) {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setPending(true)
-    setMessage('')
     setError('')
+    setMessage('')
     try {
-      const result = await sendSurpriseUpdate(batchId, text)
+      const submittedText = text.trim()
+      const shouldSubmitPartnerDecision = Boolean(
+        partner
+        && showPartnerDecision
+        && !isRescueQuestion(submittedText)
+        && !isOperationalUpdate(submittedText),
+      )
+      const result = shouldSubmitPartnerDecision && partner
+        ? await sendPartnerReply(batchId, partner, submittedText)
+        : await sendSurpriseUpdate(batchId, submittedText)
       setMessage(result.reply)
       setText('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The update could not be submitted.')
+      setError(cause instanceof Error ? cause.message : 'Your message could not be sent.')
     } finally {
       setPending(false)
     }
   }
 
-  return <section aria-label="Send update to agent" className="offer-card portal-surprise-update">
+  return <section aria-label="Rescue agent conversation" className="offer-card portal-surprise-update">
     <form onSubmit={(event) => void submit(event)}>
-      <h2>Ask the rescue agent</h2>
-      <label className="portal-field">Ask about this rescue or send an update<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask for pickup status, or report a delay, withdrawal, or rejected dish…" /></label>
-      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Checking this rescue…' : 'Send to rescue agent'}</button>
+      <h2>Talk to the rescue agent</h2>
+      <label className="portal-field">Ask a question or send a message<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask about this rescue or SafiOps, reply to an offer, or report a change…" /></label>
+      {showPartnerDecision && <p className="portal-caveat">The agent will review your message as an offer decision or operational update based on what you write.</p>}
+      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Reviewing your message…' : 'Send to rescue agent'}</button>
     </form>
     {message && <p role="status">{message}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
@@ -316,16 +299,19 @@ function PortalSurpriseUpdatePanel({ batchId }: { batchId: string }) {
 }
 
 function EventNoticeInbox() {
+  const { job } = useJobSync()
+  const batchId = job?.batch_id
   const [records, setRecords] = useState<PortalRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (!batchId) return
     let active = true
     let timer: number | undefined
     const refresh = async () => {
       try {
-        const latest = await getRecords('uae-food-bank')
+        const latest = await getRecords('uae-food-bank', batchId)
         if (active) {
           setRecords(latest)
           setError('')
@@ -344,7 +330,7 @@ function EventNoticeInbox() {
       active = false
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [])
+  }, [batchId])
 
   const noticesByEvent = new Map<string, PortalRecord>()
   for (const record of records) {
@@ -457,8 +443,7 @@ function DriverPortalContent() {
             </>}
         {formError && <p className="inline-error" role="alert">{formError}</p>}
       </section>
-      <JudgementPanel batchId={job.batch_id} />
-      <PortalSurpriseUpdatePanel batchId={job.batch_id} />
+      <RescueAgentPanel batchId={job.batch_id} />
     </div>
   </PortalFrame>
 }
@@ -535,8 +520,7 @@ function ComposterPortalContent() {
       </section>
         : confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Booking confirmed</h2><p>The simulated compost outcome is recorded in the tamper-evident audit package.</p></section>
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No compost request yet</h2><p>If recipient routing is unsafe or unsuccessful, the agent will create a compost fallback request here.</p></section>}
-      <JudgementPanel batchId={job.batch_id} partner="compost" showReply={requested} />
-      <PortalSurpriseUpdatePanel batchId={job.batch_id} />
+      <RescueAgentPanel batchId={job.batch_id} partner="compost" showPartnerDecision={requested} />
     </div>
   </PortalFrame>
 }

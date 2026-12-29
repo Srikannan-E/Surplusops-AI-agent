@@ -11,6 +11,8 @@ export function getPublicBaseUrl(): string {
 }
 
 export const portalCapabilityStorageKey = (batchId: string) => `surplusops.portal-capabilities.${batchId}`
+const ownerCapabilityStorageKey = (batchId: string) => `surplusops.owner-capability.${batchId}`
+const linkedCapabilityStorageKey = (batchId: string) => `surplusops.linked-capability.${batchId}`
 export const portalCapabilitiesUpdatedEvent = 'surplusops:portal-capabilities-updated'
 const demoAdminTokenStorageKey = 'surplusops.demo-admin-token'
 const sessionJobStorageKey = 'surplusops.session-job-id'
@@ -55,7 +57,7 @@ export function buildPortalShareHref(path: string, batchId: string, capability: 
   return `${path}${separator}job=${encodeURIComponent(batchId)}#cap=${encodeURIComponent(capability)}`
 }
 
-function capabilityMatchesScope(capability: string, batchId: string, scope: string): boolean {
+function capabilityMatchesScope(capability: string, batchId: string, scope?: string): boolean {
   if (!capability.includes('.')) return true
   const [body] = capability.split('.', 2)
   if (!body) return false
@@ -65,19 +67,33 @@ function capabilityMatchesScope(capability: string, batchId: string, scope: stri
       batch_id?: unknown
       scope?: unknown
     }
-    return claims.batch_id === batchId && claims.scope === scope
+    return claims.batch_id === batchId && (!scope || claims.scope === scope)
   } catch {
     return false
   }
 }
 
-function portalAuthorizationHeaders(batchId: string, scope: string): Record<string, string> {
+function linkedCapability(batchId: string, scope?: string): string | null {
   const urlCapability = new URLSearchParams(window.location.hash.slice(1)).get('cap')
-  const capability = urlCapability && capabilityMatchesScope(urlCapability, batchId, scope) ? urlCapability : null
+  if (urlCapability && capabilityMatchesScope(urlCapability, batchId, scope)) {
+    window.sessionStorage.setItem(linkedCapabilityStorageKey(batchId), urlCapability)
+    return urlCapability
+  }
+  const saved = window.sessionStorage.getItem(linkedCapabilityStorageKey(batchId))
+  return saved && capabilityMatchesScope(saved, batchId, scope) ? saved : null
+}
+
+function portalAuthorizationHeaders(batchId: string, scope: string): Record<string, string> {
+  const capability = linkedCapability(batchId, scope)
   if (capability) return { Authorization: `Bearer ${capability}` }
 
   const saved = window.localStorage.getItem(portalCapabilityStorageKey(batchId))
-  if (!saved) return {}
+  if (!saved) {
+    const ownerCapability = scope === 'organiser'
+      ? window.sessionStorage.getItem(ownerCapabilityStorageKey(batchId))
+      : null
+    return ownerCapability ? { Authorization: `Bearer ${ownerCapability}` } : {}
+  }
   try {
     const parsed: unknown = JSON.parse(saved)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
@@ -85,6 +101,32 @@ function portalAuthorizationHeaders(batchId: string, scope: string): Record<stri
     return typeof scopedCapability === 'string'
       ? { Authorization: `Bearer ${scopedCapability}` }
       : {}
+  } catch {
+    window.localStorage.removeItem(portalCapabilityStorageKey(batchId))
+  }
+  if (scope === 'organiser') {
+    const ownerCapability = window.sessionStorage.getItem(ownerCapabilityStorageKey(batchId))
+    if (ownerCapability) return { Authorization: `Bearer ${ownerCapability}` }
+  }
+  return {}
+}
+
+function jobAuthorizationHeaders(batchId: string): Record<string, string> {
+  const sharedCapability = linkedCapability(batchId)
+  if (sharedCapability) {
+    return { Authorization: `Bearer ${sharedCapability}` }
+  }
+  const ownerCapability = window.sessionStorage.getItem(ownerCapabilityStorageKey(batchId))
+  if (ownerCapability) return { Authorization: `Bearer ${ownerCapability}` }
+  const saved = window.localStorage.getItem(portalCapabilityStorageKey(batchId))
+  if (!saved) return {}
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const capability = Object.values(parsed as Record<string, unknown>).find(
+      (value): value is string => typeof value === 'string' && capabilityMatchesScope(value, batchId),
+    )
+    return capability ? { Authorization: `Bearer ${capability}` } : {}
   } catch {
     window.localStorage.removeItem(portalCapabilityStorageKey(batchId))
     return {}
@@ -139,11 +181,15 @@ export function getRecipientHandoverDetails(batchId: string) {
 }
 
 export function getRecipientDeliveryPin(batchId: string) {
-  return request<{ delivery_pin: string }>(`/api/jobs/${encodeURIComponent(batchId)}/recipient-delivery-pin`, { cache: 'no-store' })
+  return request<{ delivery_pin: string }>(`/api/jobs/${encodeURIComponent(batchId)}/recipient-delivery-pin`, {
+    cache: 'no-store', headers: portalAuthorizationHeaders(batchId, portalScopeForCurrentPage()),
+  })
 }
 
 export function getCompostVerificationCode(batchId: string) {
-  return request<{ verification_code: string }>(`/api/jobs/${encodeURIComponent(batchId)}/compost-credentials`, { cache: 'no-store' })
+  return request<{ verification_code: string }>(`/api/jobs/${encodeURIComponent(batchId)}/compost-credentials`, {
+    cache: 'no-store', headers: portalAuthorizationHeaders(batchId, 'compost'),
+  })
 }
 
 export function getAIHealth() {
@@ -164,7 +210,8 @@ export function getHealth() {
 }
 
 export function getActiveJob() {
-  return request<DemoJob>('/api/jobs/active')
+  const batchId = getSessionDemoJobId()
+  return batchId ? getJob(batchId) : createDemoJob()
 }
 
 export function getFoodEvents() {
@@ -212,30 +259,60 @@ export function deleteFoodEvent(eventId: string) {
 
 export function selectFoodEvent(eventId: string, batchId?: string) {
   const query = batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ''
-  return request<DemoJob>(`/api/events/${encodeURIComponent(eventId)}/select${query}`, { method: 'POST' })
+  return request<DemoJob>(`/api/events/${encodeURIComponent(eventId)}/select${query}`, {
+    method: 'POST', headers: batchId ? jobAuthorizationHeaders(batchId) : {},
+  })
 }
 
 export function analyzeEventLeftovers(eventId: string, batchId: string, payload: { photo_name: string; photo_base64: string; voice_note?: string; served_status: 'untouched' | 'some_served' | 'unknown' }) {
   return request<EventAnalysis>(`/api/events/${encodeURIComponent(eventId)}/analyze?batch_id=${encodeURIComponent(batchId)}`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    headers: jobAuthorizationHeaders(batchId),
   })
 }
 
 export function getJob(batchId: string) {
-  return request<DemoJob>(`/api/jobs/${encodeURIComponent(batchId)}`)
+  return request<DemoJob>(`/api/jobs/${encodeURIComponent(batchId)}`, {
+    headers: jobAuthorizationHeaders(batchId),
+  })
 }
 
 export function createDemoJob() {
   if (!sessionJobCreation) {
-    sessionJobCreation = request<DemoJob>('/api/jobs', { method: 'POST' })
+    sessionJobCreation = request<DemoJob & { owner_capability?: string }>('/api/jobs', { method: 'POST' })
+      .then(({ owner_capability, ...job }) => {
+        if (owner_capability) window.sessionStorage.setItem(ownerCapabilityStorageKey(job.batch_id), owner_capability)
+        return job
+      })
       .finally(() => { sessionJobCreation = null })
   }
   return sessionJobCreation
 }
 
 export function getHotelRecord(jobId: string) {
-  return request<HotelRecordData>(`/api/jobs/${encodeURIComponent(jobId)}/record.json?variant=auto`, { cache: 'no-store' })
+  return request<HotelRecordData>(`/api/jobs/${encodeURIComponent(jobId)}/record.json?variant=auto`, {
+    cache: 'no-store', headers: jobAuthorizationHeaders(jobId),
+  })
+}
+
+export async function downloadJobFile(batchId: string, path: string, filename: string) {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}${path}`, { headers: jobAuthorizationHeaders(batchId) })
+  } catch {
+    throw new Error('Cannot reach the simulation API. Start the backend on port 8000.')
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined) as { detail?: unknown } | undefined
+    throw new Error(typeof body?.detail === 'string' ? body.detail : 'The requested file could not be downloaded.')
+  }
+  const href = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = href
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(href)
 }
 
 export async function sendJobCommand(
@@ -247,8 +324,7 @@ export async function sendJobCommand(
   const scope = actor === 'composter' ? 'compost'
     : actor === 'driver' ? 'driver'
       : actor === 'recipient' ? window.location.pathname.includes('charity') ? 'charity' : 'food_bank'
-        : actor === 'organiser' ? 'organiser'
-          : null
+        : 'organiser'
   const adminCommand = ['JOB_RESET', 'DEMO_CLOCK_CHANGED', 'SCENARIO_SELECTED'].includes(type)
   if (adminCommand && isDemoAdminTokenRequired() && !getDemoAdminToken()) {
     throw new Error('Enter the current Railway DEMO_ADMIN_TOKEN in Demo controls before using this organizer action.')
@@ -257,7 +333,7 @@ export async function sendJobCommand(
     ...(scope ? portalAuthorizationHeaders(batchId, scope) : {}),
     ...(adminCommand ? demoAdminHeaders() : {}),
   }
-  return request<DemoJob & { portal_capabilities?: Record<string, string> }>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
+  return request<DemoJob & { portal_capabilities?: Record<string, string>; owner_capability?: string }>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
     method: 'POST',
     body: JSON.stringify({ type, actor, payload, idempotency_key: crypto.randomUUID() }),
     headers,
@@ -295,32 +371,41 @@ export function getJobStreamUrl(batchId: string) {
   return `${API_BASE}/api/jobs/${encodeURIComponent(batchId)}/stream`
 }
 
-export function getRecords(service: ServiceId) {
-  return request<PortalRecord[]>(`/api/services/${service}/requests`)
+export function getRecords(service: ServiceId, batchId?: string) {
+  const query = batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ''
+  return request<PortalRecord[]>(`/api/services/${service}/requests${query}`, {
+    headers: batchId ? jobAuthorizationHeaders(batchId) : {},
+  })
 }
 
-export function submitPortalRequest(service: ServiceId, payload: Record<string, unknown>) {
+export function submitPortalRequest(service: ServiceId, payload: Record<string, unknown>, batchId?: string) {
   return request<PortalRecord>(`/api/services/${service}/requests`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    headers: batchId ? jobAuthorizationHeaders(batchId) : {},
   })
 }
 
 export function runRescue(payload: Record<string, unknown>) {
+  const batchId = typeof payload.batch_id === 'string' ? payload.batch_id : ''
   return request<RescueResult>('/api/demo/rescue', {
     method: 'POST',
     body: JSON.stringify(payload),
+    headers: batchId ? jobAuthorizationHeaders(batchId) : {},
   })
 }
 
 export function getEvents(batchId: string) {
-  return request<SimulationEvent[]>(`/api/demo/events/${encodeURIComponent(batchId)}`)
+  return request<SimulationEvent[]>(`/api/demo/events/${encodeURIComponent(batchId)}`, {
+    headers: jobAuthorizationHeaders(batchId),
+  })
 }
 
 export function confirmIntake(batchId: string, payload: Record<string, unknown>) {
   return request<SimulationEvent>(`/api/demo/intake/${encodeURIComponent(batchId)}`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    headers: jobAuthorizationHeaders(batchId),
   })
 }
 
@@ -328,6 +413,7 @@ export function recordCustody(batchId: string, payload: Record<string, unknown>)
   return request<SimulationEvent>(`/api/demo/custody/${encodeURIComponent(batchId)}`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    headers: jobAuthorizationHeaders(batchId),
   })
 }
 
@@ -335,6 +421,7 @@ export function revokeRescue(batchId: string, reason: string) {
   return request<RescueResult>(`/api/demo/revoke/${encodeURIComponent(batchId)}`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
+    headers: jobAuthorizationHeaders(batchId),
   })
 }
 
@@ -342,21 +429,28 @@ export function recordOrganiserTakeover(batchId: string, reason: string) {
   return request<SimulationEvent>(`/api/demo/organiser/${encodeURIComponent(batchId)}/takeover`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
+    headers: jobAuthorizationHeaders(batchId),
   })
 }
 
 export function getAudit(batchId: string) {
-  return request<AuditSummary>(`/api/demo/audit/${encodeURIComponent(batchId)}`)
+  return request<AuditSummary>(`/api/demo/audit/${encodeURIComponent(batchId)}`, {
+    headers: jobAuthorizationHeaders(batchId),
+  })
 }
 
-export function getAllRecords() {
-  return request<PortalRecord[]>('/api/demo/requests')
+export function getAllRecords(batchId: string) {
+  return request<PortalRecord[]>(`/api/demo/requests?batch_id=${encodeURIComponent(batchId)}`, {
+    headers: jobAuthorizationHeaders(batchId),
+  })
 }
 
 export function createNemaStyleRecord(payload: Record<string, unknown>) {
+  const batchId = typeof payload.batch_id === 'string' ? payload.batch_id : ''
   return request<PortalRecord>('/api/demo/requests/ne-ma-style', {
     method: 'POST',
     body: JSON.stringify(payload),
+    headers: batchId ? jobAuthorizationHeaders(batchId) : {},
   })
 }
 

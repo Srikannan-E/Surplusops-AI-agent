@@ -2,6 +2,7 @@ import base64
 import asyncio
 import tempfile
 import unittest
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -47,6 +48,78 @@ class RescueWorkflowTests(unittest.TestCase):
             connection.execute("DELETE FROM demo_jobs")
             connection.execute("DELETE FROM demo_commands")
         self.client = TestClient(app)
+        raw_get = self.client.get
+        raw_post = self.client.post
+        self._owner_capabilities = {}
+
+        def remember_owner(response):
+            if response.status_code in {200, 201}:
+                body = response.json()
+                if body.get("owner_capability"):
+                    self._owner_capabilities[body["batch_id"]] = body["owner_capability"]
+                return body.get("batch_id")
+            return None
+
+        def authorize(url, kwargs):
+            headers = dict(kwargs.get("headers") or {})
+            if "Authorization" in headers:
+                kwargs["headers"] = headers
+                return
+            parsed = urlsplit(str(url))
+            batch_id = None
+            if parsed.path == "/api/jobs/active":
+                active = storage.get_active_job()
+                batch_id = active["batch_id"] if active else None
+                if batch_id and batch_id not in self._owner_capabilities:
+                    self._owner_capabilities[batch_id] = create_portal_capabilities(batch_id)["organiser"]
+                if batch_id is None:
+                    created = raw_post("/api/jobs")
+                    batch_id = remember_owner(created)
+            elif parsed.path.startswith("/api/jobs/"):
+                batch_id = parsed.path.split("/")[3] if len(parsed.path.split("/")) > 3 else None
+            if parsed.path.startswith("/api/demo/audit/"):
+                batch_id = parsed.path.split("/")[4] if len(parsed.path.split("/")) > 4 else None
+            demo_path = parsed.path.split("/")
+            if len(demo_path) > 4 and demo_path[3] in {"events", "intake", "custody", "revoke", "organiser"}:
+                batch_id = demo_path[4]
+            query_batch = (
+                (kwargs.get("params") or {}).get("batch_id")
+                or dict(item.split("=", 1) for item in parsed.query.split("&") if "=" in item).get("batch_id")
+            )
+            payload_batch = (kwargs.get("json") or {}).get("batch_id")
+            batch_id = batch_id or query_batch or payload_batch
+            if parsed.path.startswith("/api/services/") and parsed.path.endswith("/requests") and not batch_id:
+                active = storage.get_active_job()
+                if active:
+                    batch_id = active["batch_id"]
+                    kwargs.setdefault("params", {})["batch_id"] = batch_id
+            if parsed.path.startswith("/api/events/") and parsed.path.endswith(("/select", "/analyze")) and not batch_id:
+                active = storage.get_active_job()
+                batch_id = active["batch_id"] if active else None
+                if batch_id and batch_id not in self._owner_capabilities:
+                    self._owner_capabilities[batch_id] = create_portal_capabilities(batch_id)["organiser"]
+                if batch_id is None:
+                    created = raw_post("/api/jobs")
+                    batch_id = remember_owner(created)
+            if batch_id and batch_id not in self._owner_capabilities:
+                self._owner_capabilities[batch_id] = create_portal_capabilities(batch_id)["organiser"]
+            capability = self._owner_capabilities.get(batch_id)
+            if capability:
+                headers["Authorization"] = f"Bearer {capability}"
+            kwargs["headers"] = headers
+
+        def authenticated_get(url, *args, **kwargs):
+            authorize(url, kwargs)
+            return raw_get(url, *args, **kwargs)
+
+        def authenticated_post(url, *args, **kwargs):
+            authorize(url, kwargs)
+            response = raw_post(url, *args, **kwargs)
+            remember_owner(response)
+            return response
+
+        self.client.get = authenticated_get
+        self.client.post = authenticated_post
 
     def test_deployment_health_and_readiness_endpoints(self):
         self.assertEqual(self.client.get("/healthz").json(), {"status": "ok"})
@@ -109,6 +182,45 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/jobs/{first_job['batch_id']}").json()["scenario"], "nobody_accepts")
         self.assertEqual(self.client.get(f"/api/jobs/{second_job['batch_id']}").json()["scenario"], "happy_path")
 
+    def test_job_reads_are_private_and_shared_capabilities_are_batch_scoped(self):
+        first = self.client.post("/api/jobs").json()
+        second = self.client.post("/api/jobs").json()
+        first_capabilities = create_portal_capabilities(first["batch_id"])
+        first_url = f"/api/jobs/{first['batch_id']}"
+
+        self.assertGreaterEqual(len(first["batch_id"].rsplit("-", 1)[-1]), 16)
+        denied = self.client.get(first_url, headers={"Authorization": "Bearer invalid"})
+        shared_read = self.client.get(
+            first_url,
+            headers={"Authorization": f"Bearer {first_capabilities['food_bank']}"},
+        )
+        cross_job_read = self.client.get(
+            f"/api/jobs/{second['batch_id']}",
+            headers={"Authorization": f"Bearer {first_capabilities['organiser']}"},
+        )
+        selected_active = self.client.get(
+            "/api/jobs/active",
+            headers={"Authorization": f"Bearer {first_capabilities['organiser']}"},
+        )
+
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(shared_read.status_code, 200)
+        self.assertEqual(cross_job_read.status_code, 403)
+        self.assertEqual(selected_active.status_code, 200)
+        self.assertEqual(selected_active.json()["batch_id"], first["batch_id"])
+
+        wrong_scope = self.client.post(
+            f"/api/jobs/{first['batch_id']}/commands",
+            headers={"Authorization": f"Bearer {first_capabilities['food_bank']}"},
+            json={
+                "type": "CHEF_CONFIRMED",
+                "actor": "chef",
+                "payload": {"dishes": ["Rice"]},
+                "idempotency_key": "shared-link-cannot-organise",
+            },
+        )
+        self.assertEqual(wrong_scope.status_code, 403)
+
     def test_selecting_event_is_scoped_to_the_requested_rescue(self):
         _seed_demo_event()
         first = self.client.post("/api/jobs").json()
@@ -132,7 +244,10 @@ class RescueWorkflowTests(unittest.TestCase):
         })
         storage.save_job(job["batch_id"], job)
 
-        unauthorized = self.client.get(f"/api/jobs/{job['batch_id']}/handover-credentials")
+        unauthorized = self.client.get(
+            f"/api/jobs/{job['batch_id']}/handover-credentials",
+            headers={"Authorization": "Bearer invalid"},
+        )
         capabilities = create_portal_capabilities(job["batch_id"])
         authorized = self.client.get(
             f"/api/jobs/{job['batch_id']}/handover-credentials",
@@ -159,13 +274,22 @@ class RescueWorkflowTests(unittest.TestCase):
             json={"actor": "organiser", "text": "Can you write a poem about dinosaurs?"},
             headers=headers,
         )
+        general_question = self.client.post(
+            url,
+            json={"actor": "organiser", "text": "What can the SafiOps agent do"},
+            headers=headers,
+        )
 
         self.assertEqual(location.status_code, 200, location.text)
         self.assertIn("Business Bay", location.json()["reply"])
         self.assertEqual(location.json()["decision"]["chosen_action"], "answer")
         self.assertEqual(off_topic.status_code, 200, off_topic.text)
-        self.assertIn("only help with this active rescue", off_topic.json()["reply"])
+        self.assertIn("I can answer questions about this active rescue", off_topic.json()["reply"])
         self.assertEqual(off_topic.json()["decision"]["chosen_action"], "ignore")
+        self.assertEqual(general_question.status_code, 200, general_question.text)
+        self.assertIn("surplus-food rescue coordination demo", general_question.json()["reply"])
+        self.assertIn("do not contact real organizations", general_question.json()["reply"])
+        self.assertEqual(general_question.json()["decision"]["chosen_action"], "answer")
         self.assertEqual(self.client.get(f"/api/jobs/{job['batch_id']}").json()["status"], "DRAFT")
 
     def test_food_bank_can_withdraw_acceptance_and_replan_to_charity_when_safe(self):
@@ -1424,7 +1548,11 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(notice["payload"]["cooked_at"], created.json()["cooked_at"])
         self.assertEqual(notice["payload"]["food_items"], payload["menu_items"])
         self.assertTrue(notice["payload"]["simulated"])
-        selected = self.client.post(f"/api/events/{payload['id']}/select")
+        selection_job = self.client.post("/api/jobs").json()
+        selected = self.client.post(
+            f"/api/events/{payload['id']}/select",
+            params={"batch_id": selection_job["batch_id"]},
+        )
         self.assertEqual(selected.status_code, 200)
         self.assertEqual(selected.json()["pickup_location"], "North loading bay")
         self.assertEqual(selected.json()["pickup_location_coordinates"], {"latitude": 25.2048, "longitude": 55.2708})
@@ -1471,7 +1599,11 @@ class RescueWorkflowTests(unittest.TestCase):
 
         protected = {**event, "id": "event-in-use-test"}
         self.assertEqual(self.client.post("/api/events", json=protected).status_code, 201)
-        self.assertEqual(self.client.post("/api/events/event-in-use-test/select").status_code, 200)
+        selection_job = self.client.post("/api/jobs").json()
+        self.assertEqual(self.client.post(
+            "/api/events/event-in-use-test/select",
+            params={"batch_id": selection_job["batch_id"]},
+        ).status_code, 200)
         deleted_active_draft = self.client.delete("/api/events/event-in-use-test")
         self.assertEqual(deleted_active_draft.status_code, 200)
         self.assertEqual(self.client.get("/api/jobs/active").json()["event_id"], "")
@@ -1550,7 +1682,11 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(initial_notice["status"], "SIMULATED_EVENT_NOTICE_SENT")
         self.assertEqual(initial_notice["payload"]["food_items"], [])
         self.assertEqual(initial_notice["payload"]["contact"], event["contact"])
-        self.assertEqual(self.client.post("/api/events/event-edit-test/select").status_code, 200)
+        selection_job = self.client.post("/api/jobs").json()
+        self.assertEqual(self.client.post(
+            "/api/events/event-edit-test/select",
+            params={"batch_id": selection_job["batch_id"]},
+        ).status_code, 200)
         self.assertEqual(initial_notice["payload"]["cooked_at"], event["cooked_at"])
         edited = {
             **event,
@@ -1596,6 +1732,7 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_quick_rescue_uses_entered_details_without_event_menu(self):
         job = self.client.get("/api/jobs/active").json()
+        cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
         with patch.object(main_app, "_validate_food_description_with_ai"):
             response = self.job_command(
                 job["batch_id"],
@@ -1614,6 +1751,7 @@ class RescueWorkflowTests(unittest.TestCase):
                     "contact": "Event organiser · +971 50 000 0000",
                     "pickup_location": "Community hall service entrance",
                     "pickup_location_coordinates": {"latitude": 25.2048, "longitude": 55.2708},
+                    "cooked_at": cooked_at,
                     "food_description": "Untouched trays of cooked rice and fresh salad.",
                 },
             )
@@ -1622,6 +1760,9 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(response.json()["venue_name"], "Community hall")
         self.assertEqual(response.json()["contact"], "Event organiser · +971 50 000 0000")
         self.assertEqual(response.json()["food_summary"], "Untouched trays of cooked rice and fresh salad.")
+        self.assertEqual(response.json()["cooked_at"], cooked_at)
+        computed_window = next(event for event in response.json()["events"] if event["type"] == "WINDOW_COMPUTED")
+        self.assertEqual(computed_window["payload"]["food_cooked_at"], cooked_at)
         self.assertEqual(response.json()["status"], "OFFERING")
 
     def test_compost_partner_accepts_and_schedules_before_collection_code(self):
@@ -1863,10 +2004,11 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(storage.list_records("uae-food-bank"), [])
 
     def test_nema_style_record_is_explicitly_simulated(self):
+        job = self.client.post("/api/jobs").json()
         response = self.client.post(
             "/api/demo/requests/ne-ma-style",
             json={
-                "batch_id": "TEST-NEMA-STYLE-001",
+                "batch_id": job["batch_id"],
                 "estimated_weight_kg": 10,
                 "estimated_co2e_kg": 25,
                 "data_label": "SIMULATED",
@@ -2366,6 +2508,55 @@ class AllocationTests(unittest.TestCase):
             connection.execute("DELETE FROM demo_commands")
             connection.execute("DELETE FROM allocations")
         self.client = TestClient(app)
+        raw_get = self.client.get
+        raw_post = self.client.post
+        self._owner_capabilities = {}
+
+        def remember_owner(response):
+            if response.status_code in {200, 201}:
+                body = response.json()
+                if body.get("owner_capability"):
+                    self._owner_capabilities[body["batch_id"]] = body["owner_capability"]
+                return body.get("batch_id")
+            return None
+
+        def authenticated(url, kwargs):
+            headers = dict(kwargs.get("headers") or {})
+            if "Authorization" in headers:
+                kwargs["headers"] = headers
+                return
+            parsed = urlsplit(str(url))
+            path = parsed.path.split("/")
+            batch_id = None
+            if parsed.path == "/api/jobs/active":
+                active = storage.get_active_job()
+                batch_id = active["batch_id"] if active else None
+                if batch_id is None:
+                    created = raw_post("/api/jobs")
+                    batch_id = remember_owner(created)
+            elif len(path) > 3 and path[1:3] == ["api", "jobs"]:
+                batch_id = path[3]
+            query_batch = (kwargs.get("params") or {}).get("batch_id")
+            batch_id = batch_id or query_batch
+            if batch_id and batch_id not in self._owner_capabilities:
+                self._owner_capabilities[batch_id] = create_portal_capabilities(batch_id)["organiser"]
+            capability = self._owner_capabilities.get(batch_id)
+            if capability:
+                headers["Authorization"] = f"Bearer {capability}"
+            kwargs["headers"] = headers
+
+        def authenticated_get(url, *args, **kwargs):
+            authenticated(url, kwargs)
+            return raw_get(url, *args, **kwargs)
+
+        def authenticated_post(url, *args, **kwargs):
+            authenticated(url, kwargs)
+            response = raw_post(url, *args, **kwargs)
+            remember_owner(response)
+            return response
+
+        self.client.get = authenticated_get
+        self.client.post = authenticated_post
 
     def _chef_confirm(self, batch_id, dishes, weight_kg=24.0):
         return self.client.post(

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { StatusPill } from '../components/StatusPill'
-import { getApiBase, getAudit } from '../lib/api'
+import { downloadJobFile, getAudit } from '../lib/api'
 import { useDemoSession } from '../lib/demoSession'
 import type { AuditSummary } from '../types'
 
@@ -115,7 +115,11 @@ export function AuditPage() {
               <div><span>Estimate basis</span><strong>{audit.estimate_notice}</strong></div>
             </div>
             <div className="button-row">
-              <a className="button" href={`${getApiBase()}/api/demo/audit/${encodeURIComponent(session.batch_id)}/pdf`}>Download audit PDF</a>
+              <button className="button" onClick={() => void downloadJobFile(
+                session.batch_id,
+                `/api/demo/audit/${encodeURIComponent(session.batch_id)}/pdf`,
+                `audit-${session.batch_id}.pdf`,
+              ).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not download the audit PDF.'))} type="button">Download audit PDF</button>
               <button className="button secondary" onClick={() => void refresh()} type="button">Refresh audit</button>
             </div>
             <p className="footer-note">The PDF is a demo evidence package, not a certificate, official submission, or proof of regulatory compliance.</p>

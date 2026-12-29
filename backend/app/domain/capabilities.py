@@ -51,18 +51,30 @@ def verify_portal_capability(
     batch_id: str,
     allowed_scopes: set[str] | frozenset[str],
 ) -> bool:
+    claims = read_portal_capability(token)
+    return bool(
+        claims
+        and claims.get("batch_id") == batch_id
+        and claims.get("scope") in allowed_scopes
+    )
+
+
+def read_portal_capability(token: str | None) -> dict[str, Any] | None:
     if not token or len(token) > 2048:
-        return False
+        return None
     try:
         body, signature = token.split(".", maxsplit=1)
         expected = _encode(hmac.new(_secret(), body.encode("ascii"), hashlib.sha256).digest())
         if not hmac.compare_digest(signature, expected):
-            return False
+            return None
         claims: dict[str, Any] = json.loads(_decode(body))
-        return (
-            claims.get("batch_id") == batch_id
-            and claims.get("scope") in allowed_scopes
-            and claims.get("expires_at", 0) > int(time.time())
-        )
+        if (
+            not isinstance(claims.get("batch_id"), str)
+            or claims.get("scope") not in PORTAL_SCOPES
+            or not isinstance(claims.get("expires_at"), int)
+            or claims["expires_at"] <= int(time.time())
+        ):
+            return None
+        return claims
     except (ValueError, TypeError, KeyError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError):
-        return False
+        return None

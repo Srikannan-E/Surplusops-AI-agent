@@ -84,7 +84,11 @@ from app.domain.storage import (
     record_job_memory,
     check_storage_ready,
 )
-from app.domain.capabilities import create_portal_capabilities, verify_portal_capability
+from app.domain.capabilities import (
+    create_portal_capabilities,
+    read_portal_capability,
+    verify_portal_capability,
+)
 from app.domain.record import RecordData, build_record
 from app.domain.record_pdf import render_pdf
 from app.domain.safety_window import calculate_safe_window
@@ -364,15 +368,19 @@ def get_recipient_handover_details(
             raise HTTPException(status_code=409, detail="Recipient handover details are not available yet.")
         selected_recipient = str(job.get("selected_recipient") or "")
         scope = "charity" if "charity" in selected_recipient.casefold() else "food_bank"
-        if scope == "charity" or authorization:
-            _require_portal_capability(batch_id, authorization, {scope, "organiser"})
+        _require_portal_capability(batch_id, authorization, {scope, "organiser"})
         _ensure_handover_credentials(job)
         return {"pickup_code": job["pickup_code"], "delivery_pin": job["delivery_pin"]}
 
 
 @app.get("/api/jobs/{batch_id}/recipient-delivery-pin")
-def get_recipient_delivery_pin(batch_id: str, response: Response) -> dict[str, str]:
+def get_recipient_delivery_pin(
+    batch_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
     response.headers["Cache-Control"] = "no-store"
+    _require_portal_capability(batch_id, authorization, {"food_bank", "driver", "organiser"})
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -386,8 +394,13 @@ def get_recipient_delivery_pin(batch_id: str, response: Response) -> dict[str, s
 
 
 @app.get("/api/jobs/{batch_id}/compost-credentials")
-def get_compost_verification_code(batch_id: str, response: Response) -> dict[str, str]:
+def get_compost_verification_code(
+    batch_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
     response.headers["Cache-Control"] = "no-store"
+    _require_portal_capability(batch_id, authorization, {"compost", "organiser"})
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -584,14 +597,25 @@ def remove_food_event(event_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/events/{event_id}/select")
-def select_food_event(event_id: str, batch_id: str | None = None) -> dict[str, Any]:
+def select_food_event(
+    event_id: str,
+    batch_id: str | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     event = get_food_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
     with _job_command_lock:
-        job = get_job(batch_id) if batch_id else _ensure_active_job()
+        if not batch_id:
+            scheme, _, token = (authorization or "").partition(" ")
+            claims = read_portal_capability(token) if scheme.casefold() == "bearer" else None
+            if claims is None or claims.get("scope") != "organiser":
+                raise HTTPException(status_code=403, detail="A valid organiser link for this rescue is required.")
+            batch_id = claims["batch_id"]
+        job = get_job(batch_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Demo job not found.")
+        _require_portal_capability(job["batch_id"], authorization, {"organiser"})
         if job["status"] != "DRAFT":
             raise HTTPException(status_code=409, detail="This rescue is already in progress. Start an isolated rescue before selecting another event.")
         job.update({
@@ -620,6 +644,7 @@ def analyze_event_leftovers(
     request: EventAnalyzeRequest,
     http_request: Request,
     batch_id: str | None = None,
+    authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     _enforce_ai_request_limit(http_request)
     event = get_food_event(event_id)
@@ -628,7 +653,14 @@ def analyze_event_leftovers(
     if not event["menu_items"]:
         raise HTTPException(status_code=409, detail="This event has no saved menu to match against.")
     target_batch_id = batch_id or request.batch_id
-    active_job = get_job(target_batch_id) if target_batch_id else get_active_job()
+    if not target_batch_id:
+        scheme, _, token = (authorization or "").partition(" ")
+        claims = read_portal_capability(token) if scheme.casefold() == "bearer" else None
+        if claims is None or claims.get("scope") != "organiser":
+            raise HTTPException(status_code=403, detail="A valid organiser link for this rescue is required.")
+        target_batch_id = claims["batch_id"]
+    _require_portal_capability(target_batch_id, authorization, {"organiser"})
+    active_job = get_job(target_batch_id)
     if active_job is None or active_job["status"] != "DRAFT" or active_job.get("event_id") != event_id:
         raise HTTPException(status_code=409, detail="Select this event in this rescue before analyzing leftover photos.")
     content_type = mimetypes.guess_type(request.photo_name)[0] or "image/jpeg"
@@ -650,7 +682,7 @@ def analyze_event_leftovers(
         if item.get("menu_item") in allowed_names
     ]
     with _job_command_lock:
-        active_job = get_job(target_batch_id) if target_batch_id else get_active_job()
+        active_job = get_job(target_batch_id)
         if active_job is None or active_job.get("status") != "DRAFT" or active_job.get("event_id") != event_id:
             raise HTTPException(status_code=409, detail="This rescue changed while photos were being analyzed.")
         observations_by_name = {
@@ -786,7 +818,7 @@ def describe_food_from_quick_rescue_photo(
 
 def _new_job_snapshot() -> dict[str, Any]:
     now = datetime.now(timezone.utc)
-    batch_id = f"DEMO-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
+    batch_id = f"DEMO-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex.upper()}"
     return {
         "batch_id": batch_id,
         "event_id": "",
@@ -1037,6 +1069,21 @@ def _withdraw_accepted_offer(job: dict[str, Any], actor: str) -> str:
 
 def _answer_rescue_question(text: str, job: dict[str, Any]) -> str | None:
     lowered = text.casefold()
+    asks_about_safiops = any(term in lowered for term in (
+        "safiops", "whole agent", "this agent", "the agent", "system", "simulation",
+    )) or re.search(
+        r"\b(what can you do|what do you do|how do you work|what are your capabilities|tell me about you)\b",
+        lowered,
+    ) is not None
+    if asks_about_safiops:
+        return (
+            "SafiOps is a surplus-food rescue coordination demo. It helps capture event and food details, "
+            "estimate the remaining safe pickup window, coordinate simulated recipient, driver, and compost "
+            "steps, and record decisions. I can answer questions about this rescue or the SafiOps workflow, "
+            "and review partner updates within the system's safety and eligibility rules. Partner actions are "
+            "simulated and do not contact real organizations. The time window is an estimate, not food-safety "
+            "advice or certification."
+        )
     if not any(term in lowered for term in (
         "rescue", "food", "dish", "menu", "pickup", "pick up", "driver", "location",
         "address", "eta", "time", "status", "accept", "offer", "charity", "bank",
@@ -1590,11 +1637,18 @@ def _initialize_safe_window(
 ) -> None:
     rescue_started_at = str(job.get("rescue_started_at") or datetime.now(timezone.utc).isoformat())
     policy = calculate_safe_window(
-        event_started_at=str(event.get("start")) if event and event.get("start") else None,
+        event_started_at=(
+            str(job.get("cooked_at"))
+            if job.get("cooked_at")
+            else str(event.get("cooked_at") or event.get("start"))
+            if event
+            else None
+        ),
         rescue_started_at=rescue_started_at,
         weather=weather,
     )
     policy["event_start_time"] = event.get("start") if event else None
+    policy["food_cooked_at"] = job.get("cooked_at") or (event.get("cooked_at") if event else None)
     job["remaining_safe_seconds"] = policy["remaining_seconds"]
     job["clock_anchor"] = rescue_started_at
     job["clock_stopped_at"] = None
@@ -1727,6 +1781,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
             revoke_demo_rescue(
                 job["batch_id"],
                 RescueRevokeRequest(reason="Food safety window expired before recipient handover."),
+                authorization=f"Bearer {create_portal_capabilities(job['batch_id'])['organiser']}",
             )
         job["status"] = "WINDOW_EXPIRED"
         _append_job_event(job, "WINDOW_EXPIRED", "system", False, {
@@ -1761,9 +1816,16 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.get("/api/jobs/active")
-def get_active_demo_job() -> dict[str, Any]:
+def get_active_demo_job(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    scheme, _, token = (authorization or "").partition(" ")
+    claims = read_portal_capability(token) if scheme.casefold() == "bearer" else None
+    if claims is None:
+        raise HTTPException(status_code=403, detail="A valid portal link for this job is required.")
     with _job_command_lock:
-        return _job_view(_ensure_active_job())
+        job = get_job(claims["batch_id"])
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
+        return _job_view(job)
 
 
 @app.post("/api/jobs", status_code=201)
@@ -1772,11 +1834,14 @@ def create_demo_job() -> dict[str, Any]:
         job = _new_job_snapshot()
         save_job(job["batch_id"], job)
         _append_job_event(job, "JOB_CREATED", "system", False, {"status": "DRAFT"})
-        return _job_view(job)
+        result = _job_view(job)
+        result["owner_capability"] = create_portal_capabilities(job["batch_id"])["organiser"]
+        return result
 
 
 @app.get("/api/jobs/{batch_id}")
-def get_demo_job(batch_id: str) -> dict[str, Any]:
+def get_demo_job(batch_id: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -1852,6 +1917,11 @@ def post_job_command(
     if command.type in {"JOB_RESET", "DEMO_CLOCK_CHANGED", "SCENARIO_SELECTED"}:
         _require_demo_admin_token(x_demo_admin_token)
     with _job_command_lock:
+        job = get_job(batch_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Demo job not found.")
+        portal_scope = _portal_scope_for_command(command, job)
+        _require_portal_capability(batch_id, authorization, {portal_scope} if portal_scope else {"organiser"})
         previous = get_command_result(command.idempotency_key)
         if previous is not None:
             if previous.get("batch_id") != batch_id:
@@ -1862,18 +1932,13 @@ def post_job_command(
             if command.type == "CHEF_CONFIRMED" and command.actor == "chef":
                 result["portal_capabilities"] = create_portal_capabilities(batch_id)
             return result
-        job = get_job(batch_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="Demo job not found.")
-        portal_scope = _portal_scope_for_command(command, job)
-        if portal_scope is not None:
-            _require_portal_capability(batch_id, authorization, {portal_scope})
         if command.type == "JOB_RESET":
             _append_job_event(job, "JOB_RESET", command.actor, False, {})
             job = _new_job_snapshot()
             save_job(job["batch_id"], job)
             _append_job_event(job, "JOB_CREATED", "system", False, {"status": "DRAFT"})
             result = _job_view(job)
+            result["owner_capability"] = create_portal_capabilities(job["batch_id"])["organiser"]
             save_command_result(command.idempotency_key, batch_id, result)
             return result
 
@@ -2193,6 +2258,7 @@ def post_job_command(
                     "pickup_location": str(payload["pickup_location"]).strip(),
                     "pickup_location_coordinates": payload.get("pickup_location_coordinates"),
                     "food_summary": str(payload["food_description"]).strip(),
+                    "cooked_at": str(payload.get("cooked_at") or datetime.now(timezone.utc).isoformat()),
                     "halal_status": "not recorded for quick rescue",
                 })
             untouched = payload.get("untouched_confirmed") is True
@@ -2220,7 +2286,7 @@ def post_job_command(
                 venue_name=job["venue_name"],
                 pickup_location=job["pickup_location"],
             )
-            confirm_demo_intake(batch_id, confirmation)
+            confirm_demo_intake(batch_id, confirmation, authorization)
             job.update(
                 {
                     "dishes": dishes,
@@ -3307,15 +3373,15 @@ def post_surprise_update(
         text = request.text.strip()
         lowered = text.casefold()
         is_question = text.endswith("?") or re.match(
-            r"^(what|where|when|who|why|how|can i|can we|do we|does|is|are)\b",
+            r"^(what|where|when|who|why|how|can i|can we|do we|does|is|are|tell me|explain|describe|could you|would you)\b",
             lowered,
         ) is not None
         reply_text = ""
         if is_question:
             answer = _answer_rescue_question(text, job)
             reply_text = answer or (
-                "I’m SafiOps’ rescue agent and can only help with this active rescue. "
-                "Ask about its status, pickup location, estimated pickup time, or recorded weather."
+                "I’m SafiOps’ rescue agent. I can answer questions about this active rescue or how SafiOps works, "
+                "including the rescue status, pickup location, estimated pickup time, recorded weather, and simulated workflow."
             )
             update_type = "rescue_question" if answer else "out_of_scope"
             chosen_action = "answer" if answer else "ignore"
@@ -3342,8 +3408,8 @@ def post_surprise_update(
             "quantity", "weight", "kg", "venue", "event",
         )):
             reply_text = (
-                "I’m SafiOps’ rescue agent and can only help with this active rescue. "
-                "I can answer rescue status, pickup location and ETA questions, or review a partner, driver, food, or timing update."
+                "I’m SafiOps’ rescue agent. I can help with this rescue or explain the SafiOps workflow, "
+                "and review partner, driver, food, or timing updates."
             )
             update_type = "out_of_scope"
             chosen_action = "ignore"
@@ -3430,7 +3496,12 @@ def post_surprise_update(
 
 
 @app.get("/api/jobs/{batch_id}/stream")
-async def stream_demo_job(batch_id: str, request: Request) -> StreamingResponse:
+async def stream_demo_job(
+    batch_id: str,
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> StreamingResponse:
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     if await asyncio.to_thread(get_job, batch_id) is None:
         raise HTTPException(status_code=404, detail="Demo job not found.")
 
@@ -3503,14 +3574,39 @@ def get_services() -> list[dict[str, str]]:
 
 
 @app.get("/api/services/{service_id}/requests")
-def get_service_requests(service_id: str) -> list[dict[str, Any]]:
+def get_service_requests(
+    service_id: str,
+    batch_id: str | None = None,
+    authorization: str | None = Header(default=None),
+) -> list[dict[str, Any]]:
     if service_id not in SERVICE_MODELS:
         raise HTTPException(status_code=404, detail="Unknown simulated service.")
-    return list_records(service_id)
+    records = list_records(service_id)
+    if not batch_id:
+        return [
+            record for record in records
+            if service_id == "uae-food-bank" and record.get("payload", {}).get("request_type") == "event_notice"
+        ]
+    scopes = {
+        "reloop": {"compost", "organiser"},
+        "collecteroo": {"driver", "organiser"},
+        "uae-food-bank": {"food_bank", "organiser"},
+        "registered-charity": {"charity", "organiser"},
+    }[service_id]
+    _require_portal_capability(batch_id, authorization, scopes)
+    return [
+        record for record in records
+        if record.get("payload", {}).get("batch_id") == batch_id
+        or (service_id == "uae-food-bank" and record.get("payload", {}).get("request_type") == "event_notice")
+    ]
 
 
 @app.post("/api/services/{service_id}/requests", status_code=201)
-def post_service_request(service_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+def post_service_request(
+    service_id: str,
+    payload: dict[str, Any],
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     model = SERVICE_MODELS.get(service_id)
     if model is None:
         raise HTTPException(status_code=404, detail="Unknown simulated service.")
@@ -3518,11 +3614,25 @@ def post_service_request(service_id: str, payload: dict[str, Any]) -> dict[str, 
         validated = model.model_validate(payload)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
+    batch_id = str(getattr(validated, "batch_id", ""))
+    if not batch_id:
+        raise HTTPException(status_code=422, detail="A rescue batch ID is required for this partner request.")
+    scopes = {
+        "reloop": {"compost", "organiser"},
+        "collecteroo": {"driver", "organiser"},
+        "uae-food-bank": {"food_bank", "organiser"},
+        "registered-charity": {"charity", "organiser"},
+    }[service_id]
+    _require_portal_capability(batch_id, authorization, scopes)
     return create_portal_request(service_id, validated.model_dump())
 
 
 @app.post("/api/demo/rescue")
-def post_demo_rescue(request: RescueRunRequest) -> dict[str, Any]:
+def post_demo_rescue(
+    request: RescueRunRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_portal_capability(request.batch_id, authorization, {"organiser"})
     existing_events = list_events(request.batch_id)
     if any(
         event["event_type"] in {
@@ -3545,7 +3655,12 @@ def _ensure_not_handed_over(batch_id: str) -> list[dict[str, Any]]:
 
 
 @app.post("/api/demo/intake/{batch_id}")
-def confirm_demo_intake(batch_id: str, request: IntakeConfirmation) -> dict[str, Any]:
+def confirm_demo_intake(
+    batch_id: str,
+    request: IntakeConfirmation,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_portal_capability(batch_id, authorization, {"organiser"})
     events = _ensure_not_handed_over(batch_id)
     existing_intake = next(
         (event for event in events if event["event_type"] == "CHEF_INTAKE_CONFIRMED"),
@@ -3687,12 +3802,23 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
 
 
 @app.post("/api/demo/custody/{batch_id}")
-def record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, Any]:
+def record_custody_action(
+    batch_id: str,
+    request: CustodyAction,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    allowed_scopes = {"driver", "food_bank", "charity", "organiser"}
+    _require_portal_capability(batch_id, authorization, allowed_scopes)
     return _record_custody_action(batch_id, request)
 
 
 @app.post("/api/demo/revoke/{batch_id}")
-def revoke_demo_rescue(batch_id: str, request: RescueRevokeRequest) -> dict[str, Any]:
+def revoke_demo_rescue(
+    batch_id: str,
+    request: RescueRevokeRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_portal_capability(batch_id, authorization, {"organiser"})
     events = _ensure_not_handed_over(batch_id)
     if any(
         event["event_type"] in {"RESCUE_REVOKED", "SAFE_DISPOSAL_FALLBACK"}
@@ -3733,7 +3859,12 @@ def revoke_demo_rescue(batch_id: str, request: RescueRevokeRequest) -> dict[str,
 
 
 @app.post("/api/demo/organiser/{batch_id}/takeover")
-def record_organiser_takeover(batch_id: str, request: OrganiserTakeover) -> dict[str, Any]:
+def record_organiser_takeover(
+    batch_id: str,
+    request: OrganiserTakeover,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_portal_capability(batch_id, authorization, {"organiser"})
     _ensure_not_handed_over(batch_id)
     return add_event(
         batch_id,
@@ -3783,12 +3914,18 @@ def _audit_summary(batch_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/demo/audit/{batch_id}")
-def get_demo_audit(batch_id: str) -> dict[str, Any]:
+def get_demo_audit(batch_id: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     return _audit_summary(batch_id)
 
 
 @app.get("/api/jobs/{job_id}/record.json", response_model=RecordData)
-def get_hotel_record(job_id: str, variant: str = "auto") -> RecordData:
+def get_hotel_record(
+    job_id: str,
+    variant: str = "auto",
+    authorization: str | None = Header(default=None),
+) -> RecordData:
+    _require_portal_capability(job_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     try:
         return build_record(job_id, variant)
     except ValueError as exc:
@@ -3797,7 +3934,12 @@ def get_hotel_record(job_id: str, variant: str = "auto") -> RecordData:
 
 
 @app.get("/api/jobs/{job_id}/record.pdf")
-def download_hotel_record(job_id: str, variant: str = "auto") -> Response:
+def download_hotel_record(
+    job_id: str,
+    variant: str = "auto",
+    authorization: str | None = Header(default=None),
+) -> Response:
+    _require_portal_capability(job_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     try:
         record = build_record(job_id, variant)
     except ValueError as exc:
@@ -3932,7 +4074,8 @@ def _make_audit_pdf(summary: dict[str, Any]) -> bytes:
 
 
 @app.get("/api/demo/audit/{batch_id}/pdf")
-def get_demo_audit_pdf(batch_id: str) -> Response:
+def get_demo_audit_pdf(batch_id: str, authorization: str | None = Header(default=None)) -> Response:
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     pdf_bytes = _make_audit_pdf(_audit_summary(batch_id))
     safe_batch_id = re.sub(r"[^A-Za-z0-9_-]", "_", batch_id)
     return Response(
@@ -3943,12 +4086,27 @@ def get_demo_audit_pdf(batch_id: str) -> Response:
 
 
 @app.get("/api/demo/requests")
-def get_demo_requests() -> list[dict[str, Any]]:
-    return list_all_records()
+def get_demo_requests(
+    batch_id: str | None = None,
+    authorization: str | None = Header(default=None),
+    x_demo_admin_token: str | None = Header(default=None),
+) -> list[dict[str, Any]]:
+    _require_demo_admin_token(x_demo_admin_token)
+    if not batch_id:
+        raise HTTPException(status_code=422, detail="A rescue batch ID is required.")
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
+    return [
+        record for record in list_all_records()
+        if record.get("payload", {}).get("batch_id") == batch_id
+    ]
 
 
 @app.post("/api/demo/requests/ne-ma-style", status_code=201)
-def post_nema_style_record(request: NemaStyleRecord) -> dict[str, Any]:
+def post_nema_style_record(
+    request: NemaStyleRecord,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_portal_capability(request.batch_id, authorization, {"organiser"})
     payload = request.model_dump()
     record = create_record("ne-ma-style-report", payload, "SIMULATED_REPORT_RECORDED")
     add_event(
@@ -3966,7 +4124,7 @@ def get_demo_events(
     batch_id: str,
     authorization: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    _require_portal_capability(batch_id, authorization, {"food_bank", "driver", "charity", "compost"})
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     return [
         _event_envelope(event, index + 1)
         for index, event in enumerate(list_events(batch_id))
@@ -3980,8 +4138,12 @@ def get_recipients() -> list[dict[str, Any]]:
 
 
 @app.get("/api/jobs/{batch_id}/allocations")
-def get_job_allocations_endpoint(batch_id: str) -> list[dict[str, Any]]:
+def get_job_allocations_endpoint(
+    batch_id: str,
+    authorization: str | None = Header(default=None),
+) -> list[dict[str, Any]]:
     """Return all allocations for a job."""
+    _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
     job = get_job(batch_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Demo job not found.")

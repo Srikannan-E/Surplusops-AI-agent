@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { getRecords, submitPortalRequest } from '../lib/api'
+import { useJobSync } from '../lib/useJobSync'
 import type { PortalConfig, PortalField, PortalRecord } from '../types'
 import { StatusPill } from './StatusPill'
 
@@ -17,6 +18,8 @@ function formatTime(value: string) {
 }
 
 export function ServicePortal({ config }: { config: PortalConfig }) {
+  const { job } = useJobSync()
+  const batchId = job?.batch_id
   const [values, setValues] = useState(() => initialValues(config.fields))
   const [records, setRecords] = useState<PortalRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -25,19 +28,21 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
   const [success, setSuccess] = useState('')
 
   const refreshRecords = useCallback(async () => {
+    if (!batchId) return
     try {
-      setRecords(await getRecords(config.id))
+      setRecords(await getRecords(config.id, batchId))
       setError('')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not load portal records.')
     } finally {
       setLoading(false)
     }
-  }, [config.id])
+  }, [config.id, batchId])
 
   useEffect(() => {
+    if (!batchId) return
     let active = true
-    getRecords(config.id)
+    getRecords(config.id, batchId)
       .then((loadedRecords) => {
         if (active) {
           setRecords(loadedRecords)
@@ -57,7 +62,7 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
     return () => {
       active = false
     }
-  }, [config.id])
+  }, [config.id, batchId])
 
   function update(name: string, value: string | number | boolean) {
     setValues((current) => ({ ...current, [name]: value }))
@@ -120,6 +125,7 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!job) return
     setSubmitting(true)
     setError('')
     setSuccess('')
@@ -131,7 +137,7 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
         .filter(Boolean)
     }
     try {
-      const record = await submitPortalRequest(config.id, payload)
+      const record = await submitPortalRequest(config.id, { ...payload, batch_id: job.batch_id }, job.batch_id)
       setSuccess(`Simulation record ${record.id} was created with status ${record.status}.`)
       await refreshRecords()
     } catch (requestError) {

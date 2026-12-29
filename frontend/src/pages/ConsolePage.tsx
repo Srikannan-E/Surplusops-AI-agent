@@ -9,7 +9,7 @@ import {
 import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
-  getApiBase, getFoodEvents, getJob, getHotelRecord,
+  downloadJobFile, getFoodEvents, getJob, getHotelRecord,
   buildPortalShareHref, getDemoAdminToken, getPublicBaseUrl, isDemoAdminTokenRequired,
   createDemoJob, setSessionDemoJobId,
   menuExtractionFailureMessage, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey,
@@ -430,7 +430,7 @@ function StartView({ job }: { job: DemoJob }) {
   const [pendingEndOutcome, setPendingEndOutcome] = useState<'some_left' | 'not_sure' | null>(null)
   const [surplusWeightKg, setSurplusWeightKg] = useState(String(job.estimated_weight_kg || 24))
   const [quickDetails, setQuickDetails] = useState({
-    eventName: '', contact: '', pickupLocation: '', foodDescription: '', untouched: false, handlingKnown: false,
+    eventName: '', contact: '', pickupLocation: '', foodDescription: '', cookedAt: '', untouched: false, handlingKnown: false,
   })
   const [quickPhotoStatus, setQuickPhotoStatus] = useState('')
 
@@ -830,6 +830,7 @@ function StartView({ job }: { job: DemoJob }) {
         estimated_weight_kg: weight, event_name: quickDetails.eventName.trim(),
         venue_name: quickDetails.eventName.trim(), contact: quickDetails.contact.trim(),
         pickup_location: quickDetails.pickupLocation.trim(), pickup_location_coordinates: pickupCoordinates,
+        cooked_at: quickDetails.cookedAt ? new Date(quickDetails.cookedAt).toISOString() : undefined,
         food_description: foodDescription,
       })
     } catch (cause) {
@@ -1082,6 +1083,7 @@ function StartView({ job }: { job: DemoJob }) {
         <label>Event and venue<input required value={quickDetails.eventName} onChange={(e) => setQuickDetails({ ...quickDetails, eventName: e.target.value })} /></label>
         <label>PIC contact<input required value={quickDetails.contact} onChange={(e) => setQuickDetails({ ...quickDetails, contact: e.target.value })} /></label>
         <label>Pickup address<input required value={quickDetails.pickupLocation} onChange={(e) => setQuickDetails({ ...quickDetails, pickupLocation: e.target.value })} /></label>
+        <label>Food cooked at (optional)<input type="datetime-local" value={quickDetails.cookedAt} onChange={(e) => setQuickDetails({ ...quickDetails, cookedAt: e.target.value })} /></label>
         <button aria-label="Capture required pickup coordinates" className="simple-secondary" onClick={captureLocation} type="button"><MapPin size={16} />{pickupCoordinates ? 'Refresh device location' : 'Use device location'}</button>
         {locationStatus && <p className="location-status" role={/denied|turned off|could not|unavailable|timed out|does not provide/i.test(locationStatus) ? 'alert' : 'status'}>{locationStatus}</p>}
         {pickupCoordinates && <p className="location-status" role="status">Coordinates captured · {pickupCoordinates.latitude.toFixed(5)}, {pickupCoordinates.longitude.toFixed(5)}</p>}
@@ -1292,7 +1294,11 @@ function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) 
               {record ? (
                 <>
                   <p>{record.variant.replace('_', ' ')} · Record {record.record_id}</p>
-                  <a className="simple-secondary simple-download" href={`${getApiBase()}/api/jobs/${encodeURIComponent(job.batch_id)}/record.pdf?variant=auto`}>Download record</a>
+                  <button className="simple-secondary simple-download" onClick={() => void downloadJobFile(
+                    job.batch_id,
+                    `/api/jobs/${encodeURIComponent(job.batch_id)}/record.pdf?variant=auto`,
+                    `record-${job.batch_id}.pdf`,
+                  ).catch((cause: unknown) => window.alert(cause instanceof Error ? cause.message : 'Could not download the record.'))} type="button">Download record</button>
                 </>
               ) : <p>Loading hotel record…</p>}
             </section>
@@ -1463,6 +1469,9 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
 function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (message: string) => void }) {
   const { command, pending } = useJobSync()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [closedWindowAcknowledged, setClosedWindowAcknowledged] = useState(false)
+  const [escalationDismissed, setEscalationDismissed] = useState(false)
+  const [dialogError, setDialogError] = useState('')
   const [compostCredentials, setCompostCredentials] = useState<{ batchId: string; code?: string; error?: string } | null>(null)
   const [recipientCredentials, setRecipientCredentials] = useState<{ batchId: string; code?: string; error?: string } | null>(null)
   const [recipientCredentialRetry, setRecipientCredentialRetry] = useState(0)
@@ -1626,22 +1635,39 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
             : name.replace(/\s*\(simulated\)/gi, '')
 
   const decideExpiredWindow = async (acceptCompost: boolean) => {
+    setDialogError('')
     try {
       await command('WINDOW_EXPIRED_DECISION', 'organiser', { accept_compost: acceptCompost })
     } catch (cause) {
-      onAgentError(cause instanceof Error ? cause.message : 'Could not save the expired-window decision.')
+      const message = cause instanceof Error ? cause.message : 'Could not save the expired-window decision.'
+      setDialogError(message)
+      onAgentError(message)
     }
   }
 
+  const takeOverRescue = async () => {
+    setDialogError('')
+    try {
+      await command('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold' })
+      setEscalationDismissed(true)
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Could not take over this rescue.'
+      setDialogError(message)
+      onAgentError(message)
+    }
+  }
+
+  const showExpiredWindowDialog = expiredDecisionPending
+    || (safetyWindowClosedAtIntake && !closedWindowAcknowledged)
+  const showEscalationDialog = !showExpiredWindowDialog
+    && escalation
+    && !escalationDismissed
+    && !['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status)
+
   return (
-    <main className={`simple-main working-view${safetyWindowClosedAtIntake ? ' has-expired-window' : ''}`}>
+    <main className="simple-main working-view">
       {/* Row 1: Hero Banner */}
       <section className="working-hero">
-        {safetyWindowClosedAtIntake && (
-          <p className="expired-window-notice" role="note">
-            The event start time recorded by the agent was {safetyWindowReferenceLabel}. Its safe food window was already closed, so donation is no longer available and only compost collection can proceed.
-          </p>
-        )}
         <div
           className={`countdown-ring timer-${timer.level}${remaining <= 900 ? ' urgent' : ''}`}
           data-timer={timer.level}
@@ -1666,7 +1692,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
       <ProcessLadder job={job} />
 
       {/* Row 2 Center: Logistics & Route */}
-      <section className={`external-tracking-panel${expiredDecisionPending ? ' has-expired-prompt' : ''}`} aria-label="Accepted service locations">
+      <section className="external-tracking-panel" aria-label="Accepted service locations">
         <div className="external-tracking-heading"><strong>Logistics &amp; Route</strong></div>
         <div className="route-preview" aria-label="Pickup and destination map links">
           <svg aria-hidden="true" viewBox="0 0 360 92" preserveAspectRatio="xMidYMid slice">
@@ -1678,17 +1704,6 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
           <a aria-label={`Open pickup map for ${pickupLocationLabel}`} href={`https://maps.google.com/?q=${encodeURIComponent(pickupLocation)}`} rel="noreferrer" target="_blank" title={pickupLocationLabel}><MapPin size={14} /></a>
           <a aria-label={`Open destination map for ${destinationLocationLabel}`} className="route-destination" href={`https://maps.google.com/?q=${encodeURIComponent(destinationLocation)}`} rel="noreferrer" target="_blank" title={destinationLocationLabel}><MapPin size={14} /></a>
         </div>
-
-        {expiredDecisionPending && (
-          <section className="expired-window-decision" aria-label="Expired safety window decision" role="alert">
-            <strong>Safety time is over</strong>
-            <p>This food can no longer be donated for people to eat. Should I request compost collection, or close this rescue?</p>
-            <div>
-              <button className="simple-primary" disabled={pending} onClick={() => void decideExpiredWindow(true)} type="button">Request compost</button>
-              <button className="simple-secondary" disabled={pending} onClick={() => void decideExpiredWindow(false)} type="button">Close rescue</button>
-            </div>
-          </section>
-        )}
 
         <ol className="partner-status-list" aria-label="Partner status">
           {externalTracking.length ? [...externalTracking].reverse().map((item) => {
@@ -1704,10 +1719,8 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
             return (
               <li className={`partner-status partner-${item.status}`} key={item.service}>
                 <div className="partner-request">
-                  <div className="partner-request-heading">
-                    {rejected
-                      ? <span className="partner-cancelled"><X size={9} strokeWidth={2.5} aria-hidden="true" /></span>
-                      : <span className="partner-active-icon"><Icon size={14} aria-hidden="true" /></span>}
+                  <div className={`partner-request-heading${rejected ? ' partner-request-heading-rejected' : ''}`}>
+                    {!rejected && <span className="partner-active-icon"><Icon size={14} aria-hidden="true" /></span>}
                     <span className="partner-name">{label}</span>
                     <span className={`partner-state${rejected ? ' partner-state-cancelled' : ''}`}>
                       {!rejected && <CalendarClock size={10} aria-hidden="true" />}
@@ -1842,12 +1855,6 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
               )
             })}
           </ol>
-          {escalation && !['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status) && (
-            <div className="simple-alert">
-              <span>Person alerted</span>
-              <button className="simple-primary" disabled={pending} onClick={() => void command('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold' })} type="button">Take over</button>
-            </div>
-          )}
         </section>
         <WeatherStatus
           caption={weatherCaption}
@@ -1859,6 +1866,48 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
       </div>
 
       {drawerOpen && <DetailsDrawer job={job} onClose={() => setDrawerOpen(false)} />}
+      {(showExpiredWindowDialog || showEscalationDialog) && (
+        <div className="dashboard-dialog-backdrop">
+          <section
+            aria-labelledby="dashboard-dialog-title"
+            aria-modal="true"
+            className="dashboard-dialog"
+            role="dialog"
+          >
+            {showExpiredWindowDialog ? (
+              <>
+                <span className="dashboard-dialog-kicker">SAFETY WINDOW</span>
+                <h2 id="dashboard-dialog-title">Safety time is over</h2>
+                {safetyWindowClosedAtIntake ? (
+                  <>
+                    <p>The event start time recorded by the agent was {safetyWindowReferenceLabel}. Its safe food window was already closed when this rescue began, so donation is unavailable and only compost collection can proceed.</p>
+                    <button className="simple-primary" onClick={() => setClosedWindowAcknowledged(true)} type="button">I understand — view dashboard</button>
+                  </>
+                ) : (
+                  <>
+                    <p>This food can no longer be donated for people to eat. Should I request compost collection, or close this rescue?</p>
+                    <div className="dashboard-dialog-actions">
+                      <button className="simple-primary" disabled={pending} onClick={() => void decideExpiredWindow(true)} type="button">Request compost</button>
+                      <button className="simple-secondary" disabled={pending} onClick={() => void decideExpiredWindow(false)} type="button">Close rescue</button>
+                    </div>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="dashboard-dialog-kicker">HUMAN REVIEW</span>
+                <h2 id="dashboard-dialog-title">Person alerted</h2>
+                <p>This rescue needs a person to review and take over. You can take responsibility now or dismiss this reminder and continue monitoring the dashboard.</p>
+                <div className="dashboard-dialog-actions">
+                  <button className="simple-primary" disabled={pending} onClick={() => void takeOverRescue()} type="button">Take over rescue</button>
+                  <button className="simple-secondary" onClick={() => setEscalationDismissed(true)} type="button">Not now</button>
+                </div>
+              </>
+            )}
+            {dialogError && <p className="dashboard-dialog-error" role="alert">{dialogError}</p>}
+          </section>
+        </div>
+      )}
     </main>
   )
 }
@@ -1891,7 +1940,8 @@ function WeatherStatus({
 
 function isRescueQuestion(text: string): boolean {
   const normalized = text.trim()
-  return normalized.endsWith('?') || /^(what|where|when|who|why|how|can i|can we|do we|does|is|are)\b/i.test(normalized)
+  return normalized.endsWith('?')
+    || /^(what|where|when|who|why|how|can i|can we|do we|does|is|are|tell me|explain|describe|could you|would you)\b/i.test(normalized)
 }
 
 function ConsoleSurpriseUpdatePanel({
@@ -1923,11 +1973,11 @@ function ConsoleSurpriseUpdatePanel({
 
   return (
     <>
-    <section className="console-surprise-details" aria-label="Report update">
+    <section className="console-surprise-details" aria-label="Rescue agent conversation">
       <h2><ClipboardCheck size={15} aria-hidden="true" />Ask the rescue agent</h2>
       <form className="console-surprise-form" onSubmit={(e) => void submit(e)}>
-        <label className="sr-only" htmlFor="surprise-update">Ask about this rescue or report an operational update</label>
-        <input id="surprise-update" maxLength={1200} required value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask about pickup, status, or report a delay…" />
+        <label className="sr-only" htmlFor="surprise-update">Ask about this rescue or SafiOps, or report an operational update</label>
+        <input id="surprise-update" maxLength={1200} required value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask about this rescue or SafiOps, or report an update…" />
         <button className="simple-secondary" disabled={pending || !text.trim()} type="submit">{pending ? 'Checking rescue…' : 'Ask Agent'}</button>
       </form>
     </section>
@@ -1971,7 +2021,11 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
         )}
         {delivered && <p className="done-meals">estimate: about {Math.round(job.estimated_weight_kg / 0.4)} meals</p>}
         <div className="done-actions">
-          {outcome !== 'no_surplus' && <a className="simple-secondary" href={`${getApiBase()}/api/jobs/${encodeURIComponent(job.batch_id)}/record.pdf?variant=auto`}>Download record</a>}
+          {outcome !== 'no_surplus' && <button className="simple-secondary" onClick={() => void downloadJobFile(
+            job.batch_id,
+            `/api/jobs/${encodeURIComponent(job.batch_id)}/record.pdf?variant=auto`,
+            `record-${job.batch_id}.pdf`,
+          ).catch((cause: unknown) => window.alert(cause instanceof Error ? cause.message : 'Could not download the record.'))} type="button">Download record</button>}
           <button className="simple-primary" onClick={onStartAnother} type="button">Start another</button>
         </div>
       </section>

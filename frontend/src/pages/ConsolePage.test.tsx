@@ -26,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   updateFoodEvent: vi.fn(),
   getRecords: vi.fn(),
   getHotelRecord: vi.fn(),
+  downloadJobFile: vi.fn(),
   sendPartnerReply: vi.fn(),
   sendSurpriseUpdate: vi.fn(),
 }))
@@ -321,8 +322,26 @@ describe('ConsolePage three-state presentation', () => {
     render(<MemoryRouter><EventHubPage /></MemoryRouter>)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Evening banquet' }))
-    expect(await screen.findByText(/Food cooked at:/)).toBeTruthy()
+    const cookedAtInput = await screen.findByLabelText('Food cooked at') as HTMLInputElement
+    expect(cookedAtInput.type).toBe('datetime-local')
+    const cookedAt = new Date('2026-11-16T17:30:00Z')
+    const expectedLocalValue = new Date(cookedAt.getTime() - cookedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+    expect(cookedAtInput.value).toBe(expectedLocalValue)
+    expect(cookedAtInput.disabled).toBe(true)
     expect(screen.queryByLabelText('Food cooked at (optional)')).toBeNull()
+  })
+
+  it('uses the saved event start when a legacy event has no cooked time', async () => {
+    setJob(makeJob())
+    apiMocks.getFoodEvents.mockResolvedValue([{ ...demoEvent, cooked_at: undefined }])
+    render(<MemoryRouter><EventHubPage /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Evening banquet' }))
+    const cookedAtInput = await screen.findByLabelText('Food cooked at') as HTMLInputElement
+    const eventStart = new Date(demoEvent.start)
+    const expectedLocalValue = new Date(eventStart.getTime() - eventStart.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+    expect(cookedAtInput.value).toBe(expectedLocalValue)
+    expect(cookedAtInput.disabled).toBe(true)
   })
 
   it('shows event-card notices and their food and contact details in the Food Bank inbox', async () => {
@@ -411,22 +430,35 @@ describe('ConsolePage three-state presentation', () => {
     expect(await screen.findByText('87654321')).toBeTruthy()
   })
 
-  it('submits partner replies separately from the surprise-update inbox', async () => {
+  it('uses one agent conversation for partner questions and offer decisions', async () => {
     const job = makeJob({ status: 'OFFERING', current_tier: 1 })
     setJob(job)
     apiMocks.sendPartnerReply.mockResolvedValue({ reply: 'Could you confirm the pickup time?' })
+    apiMocks.sendSurpriseUpdate.mockResolvedValue({
+      reply: 'The current estimated pickup time is 1:00 am.',
+      decision: { update_type: 'rescue_question', chosen_action: 'answer' },
+    })
     render(<FoodBankPortalPage />)
 
     expect(screen.queryByText('Report an operational update')).toBeNull()
-    expect(screen.getByRole('region', { name: 'Send update to agent' })).toBeTruthy()
-    expect(screen.getByLabelText('Ask about this rescue or send an update')).toBeTruthy()
-    fireEvent.change(await screen.findByLabelText('Your reply'), { target: { value: 'We can take 20 kg after 1 am.' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Ask the agent to review' }))
-    await waitFor(() => expect(apiMocks.sendPartnerReply).toHaveBeenCalledWith(
-      job.batch_id, 'food_bank', 'We can take 20 kg after 1 am.',
+    expect(screen.getByRole('region', { name: 'Rescue agent conversation' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Talk to the rescue agent' })).toBeTruthy()
+    expect(screen.getByLabelText('Ask a question or send a message')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Reply with a message' })).toBeNull()
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+
+    const message = screen.getByLabelText('Ask a question or send a message')
+    fireEvent.change(message, { target: { value: 'What is the pickup ETA?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to rescue agent' }))
+    await waitFor(() => expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledWith(
+      job.batch_id, 'What is the pickup ETA?',
     ))
-    expect(await screen.findByRole('status')).toBeTruthy()
-    expect(apiMocks.sendSurpriseUpdate).not.toHaveBeenCalled()
+
+    fireEvent.change(message, { target: { value: 'We can take all 20 kg.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to rescue agent' }))
+    await waitFor(() => expect(apiMocks.sendPartnerReply).toHaveBeenCalledWith(
+      job.batch_id, 'food_bank', 'We can take all 20 kg.',
+    ))
   })
 
   it('submits unexpected portal updates to the planner', async () => {
@@ -442,7 +474,7 @@ describe('ConsolePage three-state presentation', () => {
     })
     render(<FoodBankPortalPage />)
 
-    fireEvent.change(await screen.findByLabelText('Ask about this rescue or send an update'), {
+    fireEvent.change(await screen.findByLabelText('Ask a question or send a message'), {
       target: { value: 'Vehicle delayed 40 minutes.' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send to rescue agent' }))
@@ -458,8 +490,9 @@ describe('ConsolePage three-state presentation', () => {
       setJob(makeJob())
       const { unmount } = render(<Page />)
       expect(screen.queryByText('Report an operational update')).toBeNull()
-      expect(screen.getByRole('region', { name: 'Send update to agent' })).toBeTruthy()
-      expect(screen.getByLabelText('Ask about this rescue or send an update')).toBeTruthy()
+      expect(screen.getByRole('region', { name: 'Rescue agent conversation' })).toBeTruthy()
+      expect(screen.getByLabelText('Ask a question or send a message')).toBeTruthy()
+      expect(screen.getAllByRole('textbox')).toHaveLength(1)
       unmount()
     }
   })
@@ -690,7 +723,7 @@ describe('ConsolePage three-state presentation', () => {
     })
     render(<ConsolePage />)
 
-    fireEvent.change(screen.getByLabelText('Ask about this rescue or report an operational update'), {
+    fireEvent.change(screen.getByLabelText('Ask about this rescue or SafiOps, or report an operational update'), {
       target: { value: 'Where is the pickup location for this rescue?' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Ask Agent' }))
@@ -813,7 +846,7 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(screen.getByRole('heading', { name: '24 kg reached people tonight' })).toBeTruthy()
     expect(screen.getByText('estimate: about 60 meals')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Download record' }).getAttribute('href')).toBe('http://localhost:8000/api/jobs/DEMO-TEST-1/record.pdf?variant=auto')
+    expect(screen.getByRole('button', { name: 'Download record' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Start another' })).toBeTruthy()
   })
 
@@ -831,7 +864,7 @@ describe('ConsolePage three-state presentation', () => {
     render(<ConsolePage />)
 
     expect(screen.getByRole('heading', { name: 'Rescue closed. No compost collection was requested.' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Download record' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Download record' })).toBeTruthy()
   })
 
   it('shows the server-built record identifier and links to its PDF', async () => {
@@ -844,7 +877,7 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(await within(dialog).findByText('donation · Record HR-TEST')).toBeTruthy()
     expect(apiMocks.getHotelRecord).toHaveBeenCalledWith('DEMO-TEST-1')
-    expect(within(dialog).getByRole('link', { name: 'Download record' }).getAttribute('href')).toBe('http://localhost:8000/api/jobs/DEMO-TEST-1/record.pdf?variant=auto')
+    expect(within(dialog).getByRole('button', { name: 'Download record' })).toBeTruthy()
   })
 
   it('shows the one-time driver pickup code on the accepted-job dashboard', async () => {
@@ -906,9 +939,11 @@ describe('ConsolePage three-state presentation', () => {
     render(<ConsolePage />)
 
     const expectedTime = new Date(referenceTime).toLocaleString()
-    const notice = screen.getByRole('note')
-    expect(notice.textContent).toContain(`The event start time recorded by the agent was ${expectedTime}.`)
-    expect(notice.textContent).toContain('only compost collection can proceed')
+    const dialog = screen.getByRole('dialog', { name: 'Safety time is over' })
+    expect(dialog.textContent).toContain(`The event start time recorded by the agent was ${expectedTime}.`)
+    expect(dialog.textContent).toContain('only compost collection can proceed')
+    fireEvent.click(screen.getByRole('button', { name: 'I understand — view dashboard' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('asks the organiser to choose compost or close after the active safety window expires', async () => {
@@ -923,12 +958,24 @@ describe('ConsolePage three-state presentation', () => {
     const command = setJob(job)
     render(<ConsolePage />)
 
-    expect(screen.getByText('Safety time is over')).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Safety time is over' })).toBeTruthy()
     expect(screen.getByText(/Should I request compost collection, or close this rescue/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Request compost' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('WINDOW_EXPIRED_DECISION', 'organiser', { accept_compost: true }))
     fireEvent.click(screen.getByRole('button', { name: 'Close rescue' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('WINDOW_EXPIRED_DECISION', 'organiser', { accept_compost: false }))
+  })
+
+  it('presents the person-takeover action in a dismissible foreground dialog', async () => {
+    const command = setJob(makeJob({
+      status: 'OFFERING',
+      events: [makeEvent('ESCALATED', 'A person was alerted to take over.')],
+    }))
+    render(<ConsolePage />)
+
+    expect(screen.getByRole('dialog', { name: 'Person alerted' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Take over rescue' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith('HUMAN_TAKEOVER', 'organiser', { reason: 'Escalation threshold' }))
   })
 
   it('keeps route details and recent rescue activity in separate scroll areas', () => {

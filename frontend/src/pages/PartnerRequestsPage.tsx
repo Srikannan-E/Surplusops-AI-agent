@@ -22,8 +22,8 @@ export function PartnerRequestsPage() {
 
   const refresh = useCallback(async () => {
     try {
-      const allRecords = await getAllRecords()
-      setRecords(allRecords.filter((record) => record.payload.batch_id === session.batch_id))
+      const allRecords = await getAllRecords(session.batch_id)
+      setRecords(allRecords)
       setError('')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not load simulated partner requests.')
@@ -34,10 +34,10 @@ export function PartnerRequestsPage() {
 
   useEffect(() => {
     let active = true
-    getAllRecords()
+    getAllRecords(session.batch_id)
       .then((allRecords) => {
         if (active) {
-          setRecords(allRecords.filter((record) => record.payload.batch_id === session.batch_id))
+          setRecords(allRecords)
           setError('')
         }
       })

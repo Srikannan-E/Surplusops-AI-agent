@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
-  createDemoJob, getJob, getJobStreamUrl, getLinkedJobId, getSessionDemoJobId,
+  createDemoJob, getJob, getLinkedJobId, getSessionDemoJobId,
   portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey, sendJobCommand, setSessionDemoJobId,
 } from './api'
 import type { DemoJob, JobCommandType } from '../types'
 import { JobSyncContext } from './JobSyncContext'
+
+function isUnavailablePrivateJob(cause: unknown): boolean {
+  return cause instanceof Error && (
+    cause.message === 'Demo job not found.'
+    || cause.message.includes('This portal tab is not linked to the active rescue.')
+  )
+}
 
 export function JobSyncProvider({ children }: { children: ReactNode }) {
   const location = useLocation()
@@ -42,7 +49,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
         try {
           current = await getJob(linkedId)
         } catch (cause) {
-          if (!(cause instanceof Error) || cause.message !== 'Demo job not found.') throw cause
+          if (!isUnavailablePrivateJob(cause)) throw cause
           current = await createDemoJob()
         }
       } else {
@@ -71,7 +78,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
           try {
             current = await getJob(sessionJobId)
           } catch (cause) {
-            if (!(cause instanceof Error) || cause.message !== 'Demo job not found.') throw cause
+            if (!isUnavailablePrivateJob(cause)) throw cause
             current = await createDemoJob()
           }
         } else {
@@ -101,31 +108,13 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!batchId) return
     let active = true
-    const source = new EventSource(getJobStreamUrl(batchId))
-    const receive = (message: MessageEvent<string>) => {
-      try {
-        const data = JSON.parse(message.data) as { snapshot: DemoJob }
-        if (active && data.snapshot) {
-          updateJob(data.snapshot)
-          setError('')
-          setReconnecting(false)
-        }
-      } catch {
-        setError('Received an unreadable job update; reconnecting.')
-        setReconnecting(true)
-      }
-    }
-    source.onopen = () => setReconnecting(false)
-    source.onmessage = receive
-    source.onerror = () => setReconnecting(true)
-    const pollTimer = window.setInterval(() => {
-      if (source.readyState === EventSource.OPEN) return
+    const poll = () => {
       getJob(batchId)
         .then((current) => {
           if (active) {
             updateJob(current)
             setError('')
-            setReconnecting(source.readyState !== EventSource.OPEN)
+            setReconnecting(false)
           }
         })
         .catch((cause: unknown) => {
@@ -134,10 +123,10 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
             setReconnecting(true)
           }
         })
-    }, 3000)
+    }
+    const pollTimer = window.setInterval(poll, 3000)
     return () => {
       active = false
-      source.close()
       window.clearInterval(pollTimer)
     }
   }, [batchId, updateJob])
@@ -155,6 +144,10 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
       }
       const jobSnapshot = { ...updated }
       delete jobSnapshot.portal_capabilities
+      if (jobSnapshot.owner_capability) {
+        sessionStorage.setItem(`surplusops.owner-capability.${jobSnapshot.batch_id}`, jobSnapshot.owner_capability)
+        delete jobSnapshot.owner_capability
+      }
       updateJob(jobSnapshot)
       setError('')
     } catch (cause) {

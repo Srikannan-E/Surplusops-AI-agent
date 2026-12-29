@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildPortalShareHref,
+  createDemoJob,
+  getJob,
   getLinkedJobId,
   getDemoAdminToken,
   menuExtractionFailureMessage,
@@ -37,6 +39,46 @@ describe('portal capability headers', () => {
     expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Demo-Admin-Token'))
       .toBe('current-railway-admin-token')
     expect(getDemoAdminToken()).toBe('current-railway-admin-token')
+  })
+
+  it('keeps the owner capability in this browser session for private job reads', async () => {
+    const ownerCapability = capability('DEMO-OWNER', 'organiser')
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        batch_id: 'DEMO-OWNER',
+        owner_capability: ownerCapability,
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ batch_id: 'DEMO-OWNER' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await createDemoJob()
+    await getJob('DEMO-OWNER')
+
+    expect(sessionStorage.getItem('surplusops.owner-capability.DEMO-OWNER')).toBe(ownerCapability)
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get('Authorization')).toBe(`Bearer ${ownerCapability}`)
+  })
+
+  it('retains a shared rescue capability across in-app navigation without widening its scope', async () => {
+    const sharedCapability = capability('DEMO-SHARED', 'food_bank')
+    window.history.replaceState({}, '', `/portal/food-bank?job=DEMO-SHARED#cap=${encodeURIComponent(sharedCapability)}`)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ batch_id: 'DEMO-SHARED' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ batch_id: 'DEMO-SHARED' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await getJob('DEMO-SHARED')
+    window.history.replaceState({}, '', '/intake?job=DEMO-SHARED')
+    await getJob('DEMO-SHARED')
+
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe(`Bearer ${sharedCapability}`)
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get('Authorization')).toBe(`Bearer ${sharedCapability}`)
+    expect(sessionStorage.getItem('surplusops.owner-capability.DEMO-SHARED')).toBeNull()
   })
 
   it('does not send an admin command when the required token is empty', async () => {

@@ -23,6 +23,12 @@ SafiOps is intended to be the operational coordination and evidence layer around
 
 The product aims to make coordination and documentation clearer. It does **not** create surplus, guarantee a recipient, establish that food is safe, or replace a venue’s food-safety procedures or authorized decision-makers.
 
+### Why an agent rather than just a form?
+
+**Slide-ready:** “A form captures details; SafiOps carries a time-sensitive rescue through human-reviewed intake, rule-based checks, simulated partner responses, re-planning, and an auditable record.”
+
+The distinction is the coordinated, exception-aware workflow—not unrestricted autonomy. AI suggestions require human review, demo policy checks are deterministic, and partner actions are simulations.
+
 ## 2. Who it is for
 
 ### Initial customer hypothesis
@@ -157,6 +163,19 @@ The demo includes preset stories to exercise common outcomes:
 
 Demo controls can select a story, adjust the demo clock, and expose role-scoped portal links/QRs. The 60× clock is for demonstration and does not represent real elapsed time. Use synthetic data in the public demo.
 
+### Two-minute demo video run of show
+
+| Time | Show | Suggested narration |
+|---|---|---|
+| 0:00–0:15 | Introduce a synthetic hotel event and its surplus-food coordination problem. | “After an event, staff have a short window to confirm surplus, coordinate a recipient, and preserve what happened.” |
+| 0:15–0:35 | Open **Bigger than expected** and show intake details and the human review/confirmation step. | “The system can suggest or organize intake details, but staff review and confirm them before the workflow proceeds.” |
+| 0:35–0:55 | Show the dashboard’s time estimate and weather context if it is available. | “This demo uses an illustrative time rule. Weather is shown only when the live lookup succeeds; neither is food-safety advice.” |
+| 0:55–1:20 | Open the simulated recipient view and show the preset’s decline and next recipient attempt/status. | “A simulated response changes the workflow, and the rescue history keeps the decision visible. No real partner is contacted.” |
+| 1:20–1:45 | Open the rescue record/PDF and show its event history and timestamps. | “The record preserves the sequence of actions for review; it is not an official certificate or proof of collection.” |
+| 1:45–2:00 | Close on the prototype’s scope and next validation step. | “Next we need to test this workflow with hotel teams and approved partners, then measure time, outcomes, and operating cost.” |
+
+**Keep the claims matched to the screen:** the “Bigger than expected” preset is described as a decline followed by a later recipient attempt; it does not guarantee that compost fallback, driver cancellation, live weather, or every other branch will occur in that one run. If you need to demonstrate the compost path, use the **Nobody can take it** preset as a separate short cut. Only call weather live when the UI actually shows a successful lookup, and only describe a PDF/audit record that you have opened during rehearsal.
+
 ## 7. Business model and profit plan — hypotheses, not results
 
 ### Revenue model to test
@@ -204,6 +223,21 @@ CAC payback months =
 Track onboarding, integrations, customer support, sales labor, cloud/database, model tokens, weather/routing APIs, messaging, payment fees, churn, and taxes. Tag each number as **MEASURED**, **ESTIMATE**, or **TARGET**, and retain its period, source, and formula.
 
 The current project has no validated customer revenue, cost per rescue, customer acquisition cost, customer retention, or venue-level savings. The price and margin examples in [business pitch context](./MDs/business_pitch_context.md) are placeholders only; do not present them as forecast, traction, or proof of profit.
+
+### Worked unit-economics example — illustrative only
+
+This example shows how to test the model; **none of these operating-cost or overhead figures are measured SafiOps costs or supplier quotes**.
+
+| Monthly per-venue assumption | Amount |
+|---|---:|
+| Standard venue subscription hypothesis | AED 1,500 |
+| Shared hosting/data allocation (estimate) | AED 150 |
+| AI usage allowance (estimate) | AED 150 |
+| Weather/routing services allowance (placeholder; provider terms to verify) | AED 50 |
+| Support allocation (estimate) | AED 300 |
+| **Illustrative contribution per venue** | **AED 850** |
+
+With an assumed **AED 30,000/month fixed operating-cost pool**, the simple break-even estimate is `ceiling(30,000 / 850) = 36 venues`. This excludes acquisition costs, one-time onboarding and integrations, payment fees, taxes, and costs above the stated allowances. Actual AI usage, hosting, support, and data-provider costs must be measured in a pilot and replaced with supplier quotes before using this as a forecast.
 
 ### Go-to-market experiments
 
@@ -339,6 +373,18 @@ npm test
 npm run build
 npm run lint
 ```
+
+### Verification snapshot
+
+Locally run on **2026-12-29** against this worktree:
+
+| Check | Result |
+|---|---|
+| Backend `python3 -m unittest discover -s tests` | **137 tests passed** |
+| Frontend `npm test` | **77 tests passed** across 3 test files |
+| Frontend `npm run build` | **Passed** — TypeScript project check and Vite production build |
+
+These are automated prototype checks, not production uptime, partner-integration, or real-world food-safety validation.
 
 ## 13. Repository map
 

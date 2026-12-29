@@ -4,7 +4,7 @@ import { BrandMark } from '../components/BrandMark'
 import {
   Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle,
   Landmark, HeartHandshake, CloudRain, CalendarClock, Users, ClipboardCheck,
-  ShieldAlert, Check, X, ShoppingBag, Menu as MenuIcon,
+  ShieldAlert, Check, X, ShoppingBag, Ticket, Menu as MenuIcon,
 } from 'lucide-react'
 import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
@@ -1126,16 +1126,6 @@ function getEarlierAttempts(job: DemoJob) {
   )
 }
 
-function TicketBinIcon() {
-  return (
-    <svg aria-hidden="true" className="ticket-bin-icon" fill="none" height="26" viewBox="0 0 24 24" width="26">
-      <path d="M5 7h14l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H8a1.8 1.8 0 0 1-1.8-1.6L5 7Z" fill="#77868d" />
-      <path d="M4 5.5h16M9.5 3.5h5" stroke="#77868d" strokeLinecap="round" strokeWidth="1.8" />
-      <path d="M12 10.6 13.7 13h-3.4L12 10.6Zm-2.1 3.7-1.1 1.9h2.3m1.8 0h2.3l-1.1-1.9" stroke="#fff" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.35" />
-    </svg>
-  )
-}
-
 function WeatherCloudIcon({ size = 62 }: { size?: number }) {
   const gradientId = useId()
   return (
@@ -1479,6 +1469,14 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
 
   const compostRequested = job.status === 'COMPOST_REQUESTED'
   const handoverReady = ['ACCEPTED', 'PICKED_UP'].includes(job.status)
+  const selectedRecipient = String(job.selected_recipient ?? '').toLocaleLowerCase()
+  const TicketServiceIcon = compostRequested
+    ? Recycle
+    : handoverReady
+      ? selectedRecipient.includes('charity') || job.current_tier === 2
+        ? HeartHandshake
+        : Landmark
+      : Ticket
   const safetyWindowEvent = [...job.events].reverse().find((event) => event.type === 'WINDOW_COMPUTED')
   const safetyWindowReference = safetyWindowEvent?.payload.event_start_time ?? safetyWindowEvent?.payload.reference_time
   const safetyWindowReferenceDate = typeof safetyWindowReference === 'string'
@@ -1809,7 +1807,9 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                 </div>
               )}
             </div>
-            <div className="ticket-stub" aria-hidden="true"><TicketBinIcon /></div>
+            <div className={`ticket-stub${compostRequested ? ' compost-ticket-stub' : ''}`} aria-hidden="true">
+              <TicketServiceIcon className="ticket-service-icon" size={26} strokeWidth={1.8} />
+            </div>
           </div>
         </section>
 

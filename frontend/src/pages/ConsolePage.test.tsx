@@ -783,6 +783,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(within(timeline).getByText('Compost').closest('li')?.textContent).toContain('Now')
     expect(within(timeline).getByText('Chef').closest('li')?.textContent).toContain('15kg')
     expect(await screen.findByText('321654')).toBeTruthy()
+    expect(document.querySelector('.ticket-stub .lucide-recycle')).toBeTruthy()
     expect(within(screen.getByRole('list', { name: 'Rescue steps' })).getByText('Compost').closest('li')?.className).toContain('agent-node-current')
     expect(within(screen.getByRole('region', { name: 'Weather check' })).getAllByText(/Rain, 29°C/).length).toBeGreaterThan(0)
     expect(screen.getByLabelText('Weather: Rain, 29°C · wind 18 km/h').textContent).toContain('Rain, 29°C')
@@ -852,7 +853,18 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(await screen.findByLabelText('Driver pickup code')).toBeTruthy()
     expect(screen.getByText('12345678')).toBeTruthy()
+    expect(document.querySelector('.ticket-stub .lucide-landmark')).toBeTruthy()
+    expect(document.querySelector('.ticket-stub .lucide-recycle')).toBeNull()
     expect(apiMocks.getRecipientHandoverDetails).toHaveBeenCalledWith('DEMO-TEST-1')
+  })
+
+  it('shows the charity icon for an accepted charity pickup code', async () => {
+    setJob(makeJob({ status: 'ACCEPTED', current_tier: 2, selected_recipient: 'registered-charity' }))
+    render(<ConsolePage />)
+
+    expect(await screen.findByLabelText('Driver pickup code')).toBeTruthy()
+    expect(document.querySelector('.ticket-stub .lucide-heart-handshake')).toBeTruthy()
+    expect(document.querySelector('.ticket-stub .lucide-recycle')).toBeNull()
   })
 
   it('allows retrying the driver pickup code when credentials are temporarily unavailable', async () => {

@@ -5855,6 +5855,15 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   color: #77868d;
 }
 
+.ticket-stub.compost-ticket-stub {
+  background: #eef7f0;
+  color: #328d66;
+}
+
+.ticket-service-icon {
+  display: block;
+}
+
 .ticket-stub::before,
 .ticket-stub::after {
   content: '';

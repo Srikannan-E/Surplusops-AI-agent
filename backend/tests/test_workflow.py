@@ -153,6 +153,17 @@ class RescueWorkflowTests(unittest.TestCase):
                 headers={"X-Demo-Admin-Token": "test-admin-token"},
             )
             self.assertEqual(allowed.status_code, 200)
+            reset = self.client.post(
+                f"/api/jobs/{job['batch_id']}/commands",
+                json={
+                    "type": "JOB_RESET",
+                    "actor": "organiser",
+                    "payload": {},
+                    "idempotency_key": "owner-reset-without-admin-token",
+                },
+            )
+            self.assertEqual(reset.status_code, 200, reset.text)
+            self.assertNotEqual(reset.json()["batch_id"], job["batch_id"])
             self.assertEqual(
                 self.client.get("/api/demo/requests").status_code,
                 401,
@@ -2547,6 +2558,7 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_job_reset_preserves_concurrent_rescue_snapshots_and_wrong_actor_is_rejected(self):
         first = self.client.get("/api/jobs/active").json()
+        second = self.client.post("/api/jobs").json()
         rejected = self.job_command(first["batch_id"], "bad-actor-key-01", "CHEF_CONFIRMED", "recipient", {
             "dishes": ["Biryani"],
             "untouched_confirmed": True,
@@ -2555,6 +2567,10 @@ class RescueWorkflowTests(unittest.TestCase):
 
         reset = self.job_command(first["batch_id"], "job-reset-key-001", "JOB_RESET", "organiser")
         self.assertNotEqual(reset.json()["batch_id"], first["batch_id"])
+        second_after_reset = self.client.get(f"/api/jobs/{second['batch_id']}").json()
+        self.assertEqual(second_after_reset["batch_id"], second["batch_id"])
+        self.assertEqual(second_after_reset["status"], second["status"])
+        self.assertEqual(second_after_reset["events"], second["events"])
         active = self.client.get("/api/jobs/active").json()
         self.assertEqual(active["batch_id"], reset.json()["batch_id"])
         with storage._connect() as connection:

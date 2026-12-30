@@ -4,7 +4,6 @@ import {
   createDemoJob,
   getJob,
   getLinkedJobId,
-  getDemoAdminToken,
   menuExtractionFailureMessage,
   normalizeOneTimeCode,
   portalCapabilityStorageKey,
@@ -74,19 +73,17 @@ describe('portal capability headers', () => {
     })
   })
 
-  it('sends the entered admin token with reset commands', async () => {
+  it('does not require the admin token for an owner-authorized reset', async () => {
     ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
       demoAdminTokenRequired: true,
     }
-    saveDemoAdminToken('current-railway-admin-token')
     const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
     await sendJobCommand('DEMO-TEST', 'JOB_RESET', 'organiser')
 
     expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Demo-Admin-Token'))
-      .toBe('current-railway-admin-token')
-    expect(getDemoAdminToken()).toBe('current-railway-admin-token')
+      .toBeNull()
   })
 
   it('keeps the owner capability in this browser session for private job reads', async () => {
@@ -147,15 +144,15 @@ describe('portal capability headers', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ actor: 'driver', payload: { pickup_code: '00123456' } })
   })
 
-  it('does not send an admin command when the required token is empty', async () => {
+  it('still protects global admin controls when the required token is empty', async () => {
     ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
       demoAdminTokenRequired: true,
     }
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(sendJobCommand('DEMO-TEST', 'JOB_RESET', 'organiser'))
-      .rejects.toThrow('Enter the current Railway DEMO_ADMIN_TOKEN')
+    await expect(sendJobCommand('DEMO-TEST', 'DEMO_CLOCK_CHANGED', 'organiser', { speed: 60 }))
+      .rejects.toThrow('This demo action needs administrator access')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -170,8 +167,8 @@ describe('portal capability headers', () => {
     ))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(sendJobCommand('DEMO-TEST', 'JOB_RESET', 'organiser'))
-      .rejects.toThrow('Check the current DEMO_ADMIN_TOKEN in Railway Variables')
+    await expect(sendJobCommand('DEMO-TEST', 'DEMO_CLOCK_CHANGED', 'organiser', { speed: 60 }))
+      .rejects.toThrow('This demo action needs administrator access')
   })
 
   it('uses the saved compost capability for a previously opened compost tab', async () => {

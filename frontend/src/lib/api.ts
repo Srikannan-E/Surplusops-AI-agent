@@ -205,7 +205,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       : 'Request rejected. Check the form fields and try again.'
     if (response.status === 401 && detail === 'A valid demo admin token is required.') {
       throw new Error(
-        'Railway rejected the demo admin token. Check the current DEMO_ADMIN_TOKEN in Railway Variables, enter that exact value in Demo controls, and retry. If it was rotated, reload this page after updating it.',
+        'This demo action needs administrator access. Ask the demo operator to verify the current DEMO_ADMIN_TOKEN in Railway Variables.',
       )
     }
     if (response.status === 403 && detail === 'A valid portal link for this job is required.') {
@@ -376,9 +376,9 @@ export async function sendJobCommand(
     : actor === 'driver' ? 'driver'
       : actor === 'recipient' ? window.location.pathname.includes('charity') ? 'charity' : 'food_bank'
         : 'organiser'
-  const adminCommand = ['JOB_RESET', 'DEMO_CLOCK_CHANGED', 'SCENARIO_SELECTED'].includes(type)
+  const adminCommand = ['DEMO_CLOCK_CHANGED', 'SCENARIO_SELECTED'].includes(type)
   if (adminCommand && isDemoAdminTokenRequired() && !getDemoAdminToken()) {
-    throw new Error('Enter the current Railway DEMO_ADMIN_TOKEN in Demo controls before using this organizer action.')
+    throw new Error('This demo action needs administrator access. Ask the demo operator to verify the current DEMO_ADMIN_TOKEN in Railway Variables.')
   }
   const headers = {
     ...(scope ? portalAuthorizationHeaders(batchId, scope) : {}),

@@ -4320,6 +4320,7 @@ button:disabled {
   border: 0;
   background: #176844;
   box-shadow: 0 5px 14px rgba(23, 104, 68, 0.12);
+  margin-bottom: 10px;
 }
 
 .simple-console .simple-primary:hover:not(:disabled) {
@@ -6302,9 +6303,6 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 .state-screen { display: flex; min-height: 100vh; align-items: center; justify-content: center; gap: 12px; }
 .simple-control-section { margin-bottom: 22px; }
 .simple-control-section h3 { margin: 0 0 10px; font-size: 15px; }
-.demo-admin-token-field { display: grid; gap: 6px; margin: 0 0 18px; color: #35483c; font-size: 13px; font-weight: 700; }
-.demo-admin-token-field input { min-height: 42px; padding: 8px 10px; border: 1px solid #bdc9bf; border-radius: 8px; font: inherit; }
-.demo-admin-token-field small { color: #64736a; font-weight: 400; }
 .simple-other-screens { padding: 14px; border: 1px solid #e1e9e3; border-radius: 12px; background: #f7faf7; }
 .simple-portal-link { display: grid; min-height: 76px; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #e8eee9; font-size: 14px; }
 .simple-portal-link:last-of-type { border-bottom: 0; }

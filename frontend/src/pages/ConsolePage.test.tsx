@@ -538,6 +538,22 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.queryByRole('button', { name: 'Event setup' })).toBeNull()
   })
 
+  it('keeps per-session reset visible without exposing admin controls', async () => {
+    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired: boolean } }).__SURPLUSOPS_CONFIG__ = {
+      demoAdminTokenRequired: true,
+    }
+    const command = setJob(makeJob())
+    render(<ConsolePage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open demo controls' }))
+
+    expect(screen.getByRole('button', { name: 'Reset shared demo' })).toBeTruthy()
+    expect(screen.queryByLabelText('Demo admin token')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Speed' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset shared demo' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith('JOB_RESET', 'organiser'))
+  })
+
   it('automatically restores missing portal links and QR codes when Demo controls open', async () => {
     const job = makeJob({
       status: 'OFFERING',

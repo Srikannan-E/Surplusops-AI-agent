@@ -11,10 +11,10 @@ import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
   downloadJobFile, getFoodEvents, getJob, getHotelRecord,
-  buildPortalShareHref, getDemoAdminToken, getPublicBaseUrl, isDemoAdminTokenRequired,
+  buildPortalShareHref, getPublicBaseUrl, isDemoAdminTokenRequired,
   createDemoJob, setSessionDemoJobId,
   menuExtractionFailureMessage, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey,
-  saveDemoAdminToken, sendSurpriseUpdate, selectFoodEvent,
+  sendSurpriseUpdate, selectFoodEvent,
 } from '../lib/api'
 import { compressImageFile, getFileContentType } from '../lib/image'
 import { useJobSync } from '../lib/useJobSync'
@@ -1362,7 +1362,6 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
   const { command, pending } = useJobSync()
   const [showQr, setShowQr] = useState(true)
   const [recoveryError, setRecoveryError] = useState('')
-  const [adminToken, setAdminToken] = useState(getDemoAdminToken)
   const hasChefConfirmation = job.events.some((event) => event.type === 'CHEF_CONFIRMED' && event.actor === 'chef')
   const [autoRecovering, setAutoRecovering] = useState(() =>
     hasChefConfirmation && portalCapabilitiesMissing(readPortalCapabilities(job.batch_id)),
@@ -1403,31 +1402,16 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
           <h2>Demo controls</h2>
           <button aria-label="Close demo controls" className="simple-close" onClick={onClose} type="button">×</button>
         </div>
-        {isDemoAdminTokenRequired() && (
-          <label className="demo-admin-token-field">Demo admin token
-            <input
-              autoComplete="off"
-              onChange={(event) => {
-                setAdminToken(event.target.value)
-                saveDemoAdminToken(event.target.value)
-              }}
-              type="password"
-              value={adminToken}
-            />
-            <small>Paste the current DEMO_ADMIN_TOKEN from Railway → Variables. It is stored only in this browser tab and is never displayed.</small>
-          </label>
-        )}
         {adminMessage && <p className="simple-error" role="status">{adminMessage}</p>}
-        {isDemoAdminTokenRequired() && (
-          <button
-            className="simple-primary"
-            disabled={pending || !adminToken.trim()}
-            onClick={() => void resetJob()}
-            type="button"
-          >
-            Reset shared demo
-          </button>
-        )}
+        <button
+          className="simple-primary"
+          disabled={pending}
+          onClick={() => void resetJob()}
+          title="Starts a new food plan for this browser session. Other food plans stay active."
+          type="button"
+        >
+          Reset shared demo
+        </button>
         <section className="simple-control-section simple-other-screens">
           <h3>Other screens · Share links &amp; QR</h3>
           <PortalLinks
@@ -1440,14 +1424,14 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
           />
           <label className="simple-qr-toggle"><input checked={showQr} onChange={(e) => setShowQr(e.target.checked)} type="checkbox" />Show QR codes</label>
         </section>
-        <section className="simple-control-section">
+        {!isDemoAdminTokenRequired() && <section className="simple-control-section">
           <h3>Speed</h3>
           <div className="simple-speed-controls">
             {[1, 60].map((speed) => (
               <button aria-pressed={job.clock_speed === speed} className="simple-story" disabled={pending} key={speed} onClick={() => void command('DEMO_CLOCK_CHANGED', 'organiser', { speed })} type="button">{speed === 1 ? 'Real time' : '60x sped up'}</button>
             ))}
           </div>
-        </section>
+        </section>}
         {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
       </aside>
     </div>

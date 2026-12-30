@@ -65,6 +65,16 @@ function PortalLoading({ title }: { title: string }) {
   return <div className="portal-loading" aria-live="polite"><span className="spinner" />Connecting to active rescue job…<small>{title}</small></div>
 }
 
+function RescueCancellationStatus({ job }: { job: DemoJob }) {
+  const cancellation = [...job.events].reverse().find((event) => event.type === 'RESCUE_PLAN_CANCELLED')
+  const message = cancellation?.payload.message ?? cancellation?.payload.reason
+  return <section aria-label="Rescue cancellation status" className="portal-state-card stop-state" role="status">
+    <span className="state-symbol">!</span>
+    <h2>Rescue stopped</h2>
+    <p>{typeof message === 'string' ? `${message} Do not collect; follow the latest status in the shared rescue record.` : 'The rescue plan was stopped. Do not collect; follow the latest status in the shared rescue record.'}</p>
+  </section>
+}
+
 export function RecipientPortalPage() {
   return <FoodBankPortalPage />
 }
@@ -135,10 +145,6 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
   const awaiting = job.status === 'OFFERING' && job.current_tier === targetTier
   const delivered = job.events.some((event) => event.type === 'DELIVERY_CONFIRMED')
   const accepted = ['ACCEPTED', 'PICKED_UP'].includes(job.status) && job.selected_recipient
-  const cancellationNotice = [...job.events].reverse().find((event) =>
-    event.type === 'RESCUE_PLAN_CANCELLED'
-    && (event.payload.notified_services as string[] | undefined)?.includes(targetTier === 1 ? 'uae-food-bank' : 'registered-charity'),
-  )
   const currentRecipient = targetTier === 1 ? 'Simulated Food Bank' : 'Registered charity'
   const presetAccepts = job.scenario === 'nothing_left' || job.scenario === 'happy_path'
     || ((job.scenario === 'bigger_expected' || job.scenario === 'decline_then_recover') && targetTier === 2)
@@ -178,7 +184,6 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
       <div className="portal-heading"><span className="step-kicker">{targetTier === 1 ? 'FOOD BANK · SIMULATED' : 'REGISTERED CHARITY · SIMULATED'}</span><h1>{accepted ? 'Offer accepted' : awaiting ? `Can you take ${job.estimated_weight_kg} kg of ${job.dishes.join(' and ')}?` : 'Waiting for an offer'}</h1><p>{job.batch_id}</p></div>
       <SafeWindowStatus job={job} />
       {targetTier === 1 && <EventNoticeInbox />}
-      {cancellationNotice && <section className="portal-state-card stop-state" role="status"><h2>Rescue plan cancelled</h2><p>{String(cancellationNotice.payload.message ?? cancellationNotice.summary)}</p></section>}
       {targetTier === 1 && job.status === 'DRAFT' && job.heads_up_sent ? <section className="offer-card">
         <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>Possible surplus heads-up</strong><small>SIMULATED PARTNER · non-binding estimate</small></span><span className="offer-live">STANDBY</span></div>
         <div className="offer-data"><div><span>Event</span><strong>{job.event_name}</strong></div><div><span>Expected size</span><strong>{job.donation_intent?.size_class ?? 'Not stated'} · Estimate</strong></div></div>
@@ -234,7 +239,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
             <button className="button button-primary portal-wide" disabled={pending} type="submit">Confirm transport</button>
           </form>}
           </section>
-        : job.status === 'COMPOST_REQUESTED' || job.cancelled ? <section className="portal-state-card stop-state"><span className="state-symbol">!</span><h2>Offer cancelled</h2><p>Do not collect or consume. The batch has been stopped and routed away from human consumption.</p></section>
+        : job.status === 'COMPOST_REQUESTED' || job.cancelled ? <RescueCancellationStatus job={job} />
           : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>{job.heads_up_sent && !job.end_of_service_outcome ? 'Waiting for end of service' : 'No open offer'}</h2><p>{job.heads_up_sent ? 'The heads-up is only an estimate. A confirmed offer will appear after the chef reports actual surplus.' : 'An incoming offer will appear here when the chef confirms intake on the command console.'}</p></section>}
       <RescueAgentPanel batchId={job.batch_id} partner={targetTier === 1 ? 'food_bank' : 'charity'} showPartnerDecision={awaiting} />
     </div>
@@ -260,6 +265,7 @@ function RescueAgentPanel({ batchId, partner, showPartnerDecision = false }: {
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [cancellationReason, setCancellationReason] = useState('')
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -277,10 +283,29 @@ function RescueAgentPanel({ batchId, partner, showPartnerDecision = false }: {
       const result = shouldSubmitPartnerDecision && partner
         ? await sendPartnerReply(batchId, partner, submittedText)
         : await sendSurpriseUpdate(batchId, submittedText)
-      setMessage(result.reply)
+      if ('cancellation_confirmation_required' in result && result.cancellation_confirmation_required) {
+        setCancellationReason(submittedText)
+        setMessage('')
+      } else {
+        setMessage(result.reply)
+      }
       setText('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Your message could not be sent.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const confirmCancellation = async () => {
+    setPending(true)
+    setError('')
+    try {
+      const result = await sendSurpriseUpdate(batchId, cancellationReason, true)
+      setMessage(result.reply)
+      setCancellationReason('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The rescue could not be cancelled.')
     } finally {
       setPending(false)
     }
@@ -295,6 +320,17 @@ function RescueAgentPanel({ batchId, partner, showPartnerDecision = false }: {
     </form>
     {message && <p role="status">{message}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
+    {cancellationReason && <div className="agent-reply-backdrop">
+      <section aria-label="Confirm rescue cancellation" aria-modal="true" className="agent-reply-dialog" role="dialog">
+        <h2>Cancel this rescue?</h2>
+        <p><strong>Reason provided:</strong> {cancellationReason}</p>
+        <p>Confirming closes the rescue and notifies the simulated recipient and any active collection service. This cannot be undone.</p>
+        <div className="agent-confirm-actions">
+          <button className="button button-outline" disabled={pending} onClick={() => setCancellationReason('')} type="button">Keep rescue active</button>
+          <button className="button button-primary" disabled={pending} onClick={() => void confirmCancellation()} type="button">{pending ? 'Cancelling…' : 'Confirm cancellation'}</button>
+        </div>
+      </section>
+    </div>}
   </section>
 }
 
@@ -434,7 +470,7 @@ function DriverPortalContent() {
       <div className="portal-heading"><span className="step-kicker">SIMULATED LOGISTICS</span><h1>Driver handover</h1><p>{job.batch_id} · Pickup: {pickupLocationText(job)}</p></div>
       <SafeWindowStatus job={job} />
       <section className="driver-card">
-        {stopped ? <div className="stop-state driver-stop"><span className="stop-icon">STOP</span><h2>Do not collect or consume</h2><p>This job was cancelled or diverted from human consumption. Follow the updated command-console status.</p></div>
+        {stopped ? <RescueCancellationStatus job={job} />
           : delivered ? <div className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Handover complete</h2><p>Delivery PIN recorded. Physical handover is locked.</p></div>
             : <>
               {job.status === 'ACCEPTED' ? <div className="driver-step"><h2>Step 1 · Pickup</h2><p>Ask the recipient to show their one-time pickup code. Enter it to record custody.</p><label className="portal-field">Recipient pickup code<input autoComplete="off" inputMode="numeric" maxLength={8} value={pickupCode} onChange={(event) => setPickupCode(event.target.value.replace(/\D/g, ''))} placeholder="8-digit code" /></label><label className="portal-field">Recorded temperature (°C)<input inputMode="decimal" type="number" value={temperature} onChange={(event) => setTemperature(event.target.value)} /></label><p className="portal-caveat">Recorded at pickup only; this is not live temperature monitoring.</p><button className="button button-primary portal-wide" disabled={pending || pickupCode.length !== 8} onClick={() => void pickup()} type="button">Verify code & record pickup</button></div>
@@ -491,7 +527,7 @@ function ComposterPortalContent() {
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
       <div className="portal-heading"><span className="step-kicker">ORGANIC WASTE FALLBACK · SIMULATED</span><h1>{requested ? 'Compost booking' : 'Compost portal'}</h1><p>{job.batch_id}</p></div>
-      {requested ? <section className="offer-card compost-card">
+      {job.status === 'SEALED' && job.cancelled ? <RescueCancellationStatus job={job} /> : requested ? <section className="offer-card compost-card">
         <ol className="compost-progress" aria-label="Compost booking progress">
           <li className="complete"><span>1</span><strong>Requested</strong></li>
           <li className={accepted ? 'complete' : 'current'}><span>2</span><strong>Accept</strong></li>

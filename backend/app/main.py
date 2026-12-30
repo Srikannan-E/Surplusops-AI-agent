@@ -135,6 +135,7 @@ _ai_request_limit_lock = threading.Lock()
 STATIC_DIR = settings.static_dir
 if not STATIC_DIR.is_dir():
     STATIC_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+EVIDENCE_REGISTER = Path(__file__).resolve().parents[2] / "evidence" / "EVIDENCE.md"
 
 app.add_middleware(
     CORSMiddleware,
@@ -921,10 +922,8 @@ def _notify_rescue_plan_cancelled(
     reason: str,
     accepted_recipient: str,
     accepted: bool = True,
-) -> None:
-    if job.get("plan_cancellation_notified"):
-        return
-
+) -> list[str]:
+    already_notified = bool(job.get("plan_cancellation_notified"))
     estimated_pickup_at = job.get("estimated_pickup_at") or _estimated_pickup_at(job)
     recipient_label = {
         "uae-food-bank": "Food Bank",
@@ -936,26 +935,27 @@ def _notify_rescue_plan_cancelled(
         "reason": reason,
         "estimated_pickup_at": estimated_pickup_at,
         "message": (
-            f"{recipient_label} accepted, but the agent cancelled the rescue plan: {reason}"
+            f"{recipient_label} accepted, but the rescue plan was cancelled: {reason}"
             if accepted
             else f"The rescue plan was stopped before pickup because {reason}"
         ),
         "safe_window_expired_at": job.get("window_expired_at"),
     }
-    notified_services = ["uae-food-bank", "registered-charity"]
-    for service, tracking_service, name, destination in (
-        ("uae-food-bank", "food-bank", "UAE Food Bank (simulated)", "UAE Food Bank hub (simulated)"),
-        ("registered-charity", "charity", "Registered charity (simulated)", "Registered charity hub (simulated)"),
-    ):
-        create_record(service, {**notification, "recipient": name}, "SIMULATED_CANCELLED")
-        _upsert_external_tracking(
-            job,
-            service=tracking_service,
-            name=name,
-            status="cancelled",
-            destination_location=destination,
-            estimated_pickup_at=estimated_pickup_at,
-        )
+    notified_services = [] if already_notified else ["uae-food-bank", "registered-charity"]
+    if not already_notified:
+        for service, tracking_service, name, destination in (
+            ("uae-food-bank", "food-bank", "UAE Food Bank (simulated)", "UAE Food Bank hub (simulated)"),
+            ("registered-charity", "charity", "Registered charity (simulated)", "Registered charity hub (simulated)"),
+        ):
+            create_record(service, {**notification, "recipient": name}, "SIMULATED_CANCELLED")
+            _upsert_external_tracking(
+                job,
+                service=tracking_service,
+                name=name,
+                status="cancelled",
+                destination_location=destination,
+                estimated_pickup_at=estimated_pickup_at,
+            )
 
     logistics = next((item for item in job.get("external_tracking", []) if item.get("service") == "logistics"), None)
     if logistics and logistics.get("status") in {"requested", "accepted", "in-transit"}:
@@ -976,11 +976,23 @@ def _notify_rescue_plan_cancelled(
         )
         logistics.update({"status": "cancelled", "estimated_pickup_at": estimated_pickup_at})
 
-    job["plan_cancellation_notified"] = True
-    _append_job_event(job, "RESCUE_PLAN_CANCELLED", "agent", True, {
-        **notification,
-        "notified_services": notified_services,
-    })
+    compost = next((item for item in job.get("external_tracking", []) if item.get("service") == "compost"), None)
+    if compost and compost.get("status") in {"requested", "accepted", "scheduled", "in-transit"}:
+        notified_services.append("reloop")
+        create_record(
+            "reloop",
+            {**notification, "notes": f"Simulated compost cancellation notice: {reason}"},
+            "SIMULATED_CANCELLED",
+        )
+        compost.update({"status": "cancelled", "estimated_pickup_at": estimated_pickup_at})
+
+    if notified_services:
+        job["plan_cancellation_notified"] = True
+        _append_job_event(job, "RESCUE_PLAN_CANCELLED", "agent", True, {
+            **notification,
+            "notified_services": notified_services,
+        })
+    return notified_services
 
 
 def _withdraw_accepted_offer(job: dict[str, Any], actor: str) -> str:
@@ -1067,23 +1079,129 @@ def _withdraw_accepted_offer(job: dict[str, Any], actor: str) -> str:
     return "The accepted offer was withdrawn. The recipient and any active logistics request were notified; the remaining safe-window and eligibility checks did not allow another human-consumption offer, so a simulated compost fallback was requested."
 
 
+def _retrieve_evidence_sources(query: str, limit: int = 2) -> list[dict[str, str]]:
+    if not EVIDENCE_REGISTER.is_file():
+        return []
+
+    query_terms = set(re.findall(r"[a-z0-9]+", query.casefold()))
+    query_terms.update({"dubai", "hotel", "food", "waste"})
+    sources: list[tuple[int, dict[str, str]]] = []
+    for line in EVIDENCE_REGISTER.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| ") or not re.match(r"\|\s*[A-Z]\d{2}\s*\|", line):
+            continue
+        fields = [field.strip() for field in line.strip("|").split("|")]
+        if len(fields) < 8:
+            continue
+        source_id, title, publisher, date, url, used_for, grade, read_status = fields[:8]
+        if not url.startswith("http"):
+            continue
+        searchable = " ".join((title, publisher, used_for)).casefold()
+        source_terms = set(re.findall(r"[a-z0-9]+", searchable))
+        score = len(query_terms & source_terms)
+        if source_id == "G01":
+            score += 5
+        if source_id == "B06":
+            score += 4
+        if source_id == "I01" and ("global" in query_terms or "world" in query_terms):
+            score += 5
+        if score:
+            sources.append((score, {
+                "id": source_id,
+                "title": title,
+                "publisher": publisher,
+                "date": date,
+                "url": url,
+                "grade": grade,
+                "read_status": read_status,
+            }))
+    sources.sort(key=lambda item: (-item[0], item[1]["id"]))
+    return [source for _, source in sources[:limit]]
+
+
+def _answer_safiops_question(text: str) -> str:
+    sources = _retrieve_evidence_sources(text)
+    citations = " ".join(f"[{source['id']}] {source['url']}" for source in sources)
+    outlet_context = (
+        " The register also cites a March 2026 press report about ne'ma partnering with 84 hospitality outlets "
+        "during Ramadan [B06]; this is a reported activity signal, not a measure of surplus volume or SafiOps demand."
+        if any(source["id"] == "B06" for source in sources)
+        else ""
+    )
+    evidence_note = (
+        f" Evidence register sources: {citations}."
+        if citations
+        else " The local evidence register is unavailable, so I cannot cite current external context."
+    )
+    return (
+        "SafiOps is a prototype for coordinating the operational steps around hotel/event food surplus: "
+        "staff enter and confirm food details, deterministic demo rules check the workflow, simulated "
+        "recipient/logistics services show responses and replanning, and the system records the timeline. "
+        "The evidence register lists Dubai DET hotel sustainability documentation covering food-waste "
+        "planning, records, community activity, and event reporting; this is context for the documentation "
+        "problem, not proof that hotels want or will pay for SafiOps. AI suggestions do not certify food "
+        "safety, and partners are simulated. This prototype does not contact real organizations or verify "
+        "collection." + outlet_context + evidence_note
+    )
+
+
+def _is_rescue_cancellation_request(text: str) -> bool:
+    lowered = text.casefold()
+    if re.search(r"\b(?:don['’]t|do not|never|not|can['’]t|cannot)\b.{0,24}\b(cancel|stop|end|terminate)\b", lowered):
+        return False
+    return bool(re.search(
+        r"\b(?:please\s+)?(?:cancel|stop|end|terminate)\s+(?:(?:the|this|my|our|active)\s+)?"
+        r"(?:rescue|job|plan|pickup|collection|offer|it)\b"
+        r"|\b(?:i|we)\s+(?:want|need|would like)\s+to\s+(?:cancel|stop|end|terminate)\b"
+        r"|\b(?:can|could)\s+(?:i|we|you)\s+(?:please\s+)?(?:cancel|stop|end|terminate)\b",
+        lowered,
+    ))
+
+
+def _cancel_rescue_from_chat(job: dict[str, Any], actor: str, reason: str) -> str:
+    if job.get("status") in {"SEALED", "HUMAN_TAKEOVER"} or any(
+        event["event_type"] in {"DELIVERY_CONFIRMED", "COMPOST_CONFIRMED"}
+        for event in list_events(job["batch_id"])
+    ):
+        raise HTTPException(status_code=409, detail="This rescue is already complete and cannot be cancelled.")
+
+    job["remaining_safe_seconds"] = _remaining_seconds(job)
+    job["clock_stopped_at"] = datetime.now(timezone.utc).isoformat()
+    job["clock_anchor"] = job["clock_stopped_at"]
+    job["cancelled"] = True
+    job["status"] = "SEALED"
+    job["current_tier"] = 0
+    job["outcome"] = "cancelled_by_user"
+    accepted_recipient = str(job.get("selected_recipient") or "")
+    cancellation_reason = f"Cancelled by {actor}: {reason}"
+    notified_services = _notify_rescue_plan_cancelled(
+        job,
+        cancellation_reason,
+        accepted_recipient,
+        accepted=bool(accepted_recipient),
+    )
+    cancellation = {
+        "reason": cancellation_reason,
+        "actor": actor,
+        "notified_services": notified_services,
+    }
+    _append_job_event(job, "RESCUE_CLOSED", actor, True, cancellation)
+    _append_job_event(job, "AUDIT_SEALED", "system", False, {
+        "reason": "Rescue cancelled through confirmed agent chat action.",
+        "hash_chain_verified": True,
+    })
+    return "The rescue is cancelled and closed. Simulated recipient services and any active collection service have been notified; the shared rescue views now show the cancellation and reason."
+
+
 def _answer_rescue_question(text: str, job: dict[str, Any]) -> str | None:
     lowered = text.casefold()
     asks_about_safiops = any(term in lowered for term in (
         "safiops", "whole agent", "this agent", "the agent", "system", "simulation",
-    )) or re.search(
-        r"\b(what can you do|what do you do|how do you work|what are your capabilities|tell me about you)\b",
+    )    ) or re.search(
+        r"\b(what is this|why (?:do we need|is there) (?:this )?(?:agent|safiops)|why this agent|what can you do|what do you do|how do you work|what are your capabilities|tell me about you)\b",
         lowered,
     ) is not None
     if asks_about_safiops:
-        return (
-            "SafiOps is a surplus-food rescue coordination demo. It helps capture event and food details, "
-            "estimate the remaining safe pickup window, coordinate simulated recipient, driver, and compost "
-            "steps, and record decisions. I can answer questions about this rescue or the SafiOps workflow, "
-            "and review partner updates within the system's safety and eligibility rules. Partner actions are "
-            "simulated and do not contact real organizations. The time window is an estimate, not food-safety "
-            "advice or certification."
-        )
+        return _answer_safiops_question(text)
     if not any(term in lowered for term in (
         "rescue", "food", "dish", "menu", "pickup", "pick up", "driver", "location",
         "address", "eta", "time", "status", "accept", "offer", "charity", "bank",
@@ -3372,12 +3490,40 @@ def post_surprise_update(
         _checkpoint_job_clock(job)
         text = request.text.strip()
         lowered = text.casefold()
-        is_question = text.endswith("?") or re.match(
-            r"^(what|where|when|who|why|how|can i|can we|do we|does|is|are|tell me|explain|describe|could you|would you)\b",
-            lowered,
-        ) is not None
-        reply_text = ""
-        if is_question:
+        cancellation_request = _is_rescue_cancellation_request(text)
+        if request.confirm_cancellation:
+            if not cancellation_request:
+                raise HTTPException(status_code=422, detail="The confirmed message must still identify the rescue cancellation request.")
+            reply_text = _cancel_rescue_from_chat(
+                job,
+                request.actor or "linked participant",
+                text,
+            )
+            update_type = "rescue_cancelled"
+            chosen_action = "cancel_rescue"
+            rationale = "The user explicitly confirmed the rescue cancellation in chat."
+            interpretation = {"provider": "deterministic", "model": "explicit-confirmation", "fallback": False}
+            selection = {"provider": "deterministic", "model": "policy", "rationale": rationale}
+            options = [{"id": "cancel_rescue", "action": "cancel_rescue"}]
+            action_applied = True
+        elif cancellation_request:
+            reply_text = "Do you want to cancel this rescue? If you confirm, the agent will close it and notify the simulated recipient and any active collection service. This cannot be undone."
+            update_type = "cancellation_confirmation_requested"
+            chosen_action = "request_confirmation"
+            rationale = "Cancellation requires explicit human confirmation before any service is updated."
+            interpretation = {"provider": "deterministic", "model": "cancellation-confirmation", "fallback": False}
+            selection = {"provider": "deterministic", "model": "policy", "rationale": rationale}
+            options = [{"id": "cancel_rescue", "action": "cancel_rescue"}]
+            action_applied = False
+        else:
+            is_question = text.endswith("?") or re.match(
+                r"^(what|where|when|who|why|how|can i|can we|do we|does|is|are|tell me|explain|describe|could you|would you)\b",
+                lowered,
+            ) is not None
+            reply_text = ""
+        if cancellation_request or request.confirm_cancellation:
+            pass
+        elif is_question:
             answer = _answer_rescue_question(text, job)
             reply_text = answer or (
                 "I’m SafiOps’ rescue agent. I can answer questions about this active rescue or how SafiOps works, "
@@ -3492,6 +3638,7 @@ def post_surprise_update(
             "job": _job_view(current_job) if current_job else None,
             "decision": payload,
             "reply": reply_text,
+            "cancellation_confirmation_required": update_type == "cancellation_confirmation_requested",
         }
 
 

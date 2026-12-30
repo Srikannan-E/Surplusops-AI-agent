@@ -484,6 +484,38 @@ describe('ConsolePage three-state presentation', () => {
     expect(await screen.findByText('I recorded the vehicle delay and selected wait.')).toBeTruthy()
   })
 
+  it('asks for confirmation before cancelling a rescue from a simulation chat', async () => {
+    const job = makeJob({ status: 'ACCEPTED', current_tier: 1, selected_recipient: 'uae-food-bank' })
+    setJob(job)
+    apiMocks.sendSurpriseUpdate
+      .mockResolvedValueOnce({
+        reply: 'Confirm cancellation?',
+        cancellation_confirmation_required: true,
+        decision: { update_type: 'cancellation_confirmation_requested' },
+      })
+      .mockResolvedValueOnce({
+        reply: 'The rescue is cancelled and the simulated services were notified.',
+        cancellation_confirmation_required: false,
+        decision: { update_type: 'rescue_cancelled' },
+      })
+    render(<FoodBankPortalPage />)
+
+    const message = await screen.findByLabelText('Ask a question or send a message')
+    fireEvent.change(message, { target: { value: 'Cancel this rescue because the event team changed the plan.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to rescue agent' }))
+    expect(await screen.findByRole('dialog', { name: 'Confirm rescue cancellation' })).toBeTruthy()
+    expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }))
+    await waitFor(() => expect(apiMocks.sendSurpriseUpdate).toHaveBeenNthCalledWith(
+      2,
+      job.batch_id,
+      'Cancel this rescue because the event team changed the plan.',
+      true,
+    ))
+    expect(await screen.findByText('The rescue is cancelled and the simulated services were notified.')).toBeTruthy()
+  })
+
   it('shows the surprise-update inbox without the removed operational-update panel', () => {
     const pages = [FoodBankPortalPage, CharityPortalPage, ComposterPortalPage, DriverPortalPage]
     for (const Page of pages) {
@@ -531,6 +563,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByRole('dialog', { name: 'Demo controls' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Reset job' })).toBeNull()
     expect(await screen.findByLabelText('Food Bank portal QR code')).toBeTruthy()
+    expect(Number(screen.getByLabelText('Food Bank portal QR code').getAttribute('width'))).toBeGreaterThanOrEqual(200)
     expect(screen.getByLabelText('Driver portal QR code')).toBeTruthy()
     expect(screen.getByLabelText('Charity portal QR code')).toBeTruthy()
     expect(screen.getByLabelText('Compost portal QR code')).toBeTruthy()
@@ -539,6 +572,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(links).toHaveLength(4)
     expect(links[0]?.getAttribute('href')).toContain('job=DEMO-TEST-1#cap=food-token')
     expect(screen.queryByText('QR after confirmation')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Pick a story' })).toBeNull()
     expect(screen.queryByText(/Secure links are missing for this confirmed rescue/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Restore links for this rescue' })).toBeNull()
     expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', {

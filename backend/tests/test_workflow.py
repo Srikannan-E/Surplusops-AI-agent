@@ -287,10 +287,65 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertIn("I can answer questions about this active rescue", off_topic.json()["reply"])
         self.assertEqual(off_topic.json()["decision"]["chosen_action"], "ignore")
         self.assertEqual(general_question.status_code, 200, general_question.text)
-        self.assertIn("surplus-food rescue coordination demo", general_question.json()["reply"])
-        self.assertIn("do not contact real organizations", general_question.json()["reply"])
+        self.assertIn("prototype for coordinating", general_question.json()["reply"])
+        self.assertIn("does not contact real organizations", general_question.json()["reply"])
+        self.assertIn("DET", general_question.json()["reply"])
+        self.assertIn("G01", general_question.json()["reply"])
+        self.assertIn("84 hospitality outlets", general_question.json()["reply"])
+        self.assertIn("B06", general_question.json()["reply"])
         self.assertEqual(general_question.json()["decision"]["chosen_action"], "answer")
         self.assertEqual(self.client.get(f"/api/jobs/{job['batch_id']}").json()["status"], "DRAFT")
+
+    def test_rescue_cancellation_requires_confirmation_and_notifies_active_services(self):
+        job = self.client.post("/api/jobs").json()
+        job.update({
+            "status": "ACCEPTED",
+            "current_tier": 1,
+            "selected_recipient": "uae-food-bank",
+            "estimated_pickup_at": (datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat(),
+            "external_tracking": [{
+                "service": "logistics",
+                "name": "Simulated logistics partner",
+                "status": "accepted",
+                "destination_location": "Food Bank hub",
+            }],
+        })
+        storage.save_job(job["batch_id"], job)
+        capabilities = create_portal_capabilities(job["batch_id"])
+        url = f"/api/jobs/{job['batch_id']}/surprise-updates"
+        headers = {"Authorization": f"Bearer {capabilities['organiser']}"}
+        reason = "Cancel this rescue because the event team changed the plan."
+
+        confirmation = self.client.post(
+            url,
+            json={"actor": "organiser", "text": reason},
+            headers=headers,
+        )
+        self.assertEqual(confirmation.status_code, 200, confirmation.text)
+        self.assertTrue(confirmation.json()["cancellation_confirmation_required"])
+        self.assertEqual(confirmation.json()["job"]["status"], "ACCEPTED")
+
+        cancelled = self.client.post(
+            url,
+            json={"actor": "organiser", "text": reason, "confirm_cancellation": True},
+            headers=headers,
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        updated = cancelled.json()["job"]
+        self.assertEqual(updated["status"], "SEALED")
+        self.assertTrue(updated["cancelled"])
+        self.assertEqual(updated["outcome"], "cancelled_by_user")
+        self.assertEqual(
+            next(item for item in updated["external_tracking"] if item["service"] == "logistics")["status"],
+            "cancelled",
+        )
+        for service in ("uae-food-bank", "registered-charity", "collecteroo"):
+            self.assertTrue(any(
+                record["status"] == "SIMULATED_CANCELLED"
+                and record["payload"]["batch_id"] == job["batch_id"]
+                for record in storage.list_records(service)
+            ))
+        self.assertTrue(storage.verify_event_chain(storage.list_events(job["batch_id"])))
 
     def test_food_bank_can_withdraw_acceptance_and_replan_to_charity_when_safe(self):
         job = self.client.post("/api/jobs").json()
@@ -2434,7 +2489,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertIn("Food Bank accepted", cancellation["payload"]["message"])
         self.assertEqual(
             set(cancellation["payload"]["notified_services"]),
-            {"uae-food-bank", "registered-charity"},
+            {"uae-food-bank", "registered-charity", "reloop"},
         )
         self.assertTrue(any(
             record["status"] == "SIMULATED_CANCELLED"

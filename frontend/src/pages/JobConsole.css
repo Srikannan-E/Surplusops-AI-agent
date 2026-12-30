@@ -9892,3 +9892,74 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
     gap: 4px;
   }
 }
+
+.simple-portal-link {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 8px;
+  padding: 14px 0;
+}
+
+.simple-portal-link svg {
+  width: min(240px, 70vw);
+  height: auto;
+  padding: 8px;
+  border: 1px solid #dce5de;
+  background: #fff;
+  shape-rendering: crispEdges;
+}
+
+.simple-portal-link a {
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.simple-portal-link > span:last-child:not(:first-child) {
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.portal-screen {
+  font-size: 16px;
+}
+
+.portal-screen .portal-heading p,
+.portal-screen .portal-caveat,
+.portal-screen .portal-state-card p,
+.portal-screen .driver-step > p,
+.portal-screen .event-notice-card p,
+.portal-screen .event-notice-card li,
+.portal-screen .portal-reconnect,
+.portal-screen .portal-error,
+.portal-screen .portal-loading,
+.portal-screen .portal-footer,
+.portal-screen .portal-field,
+.portal-screen .step-kicker,
+.portal-screen .portal-state-card .status-pill,
+.portal-screen .event-notice-card small,
+.portal-screen .compost-progress li,
+.portal-screen .stop-state p {
+  font-size: 14px;
+}
+
+.portal-screen .portal-header-badges,
+.portal-screen .safe-window-status small,
+.portal-screen .safe-window-status > div > span {
+  font-size: 12px;
+}
+
+.agent-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+@media (max-width: 520px) {
+  .agent-confirm-actions > button {
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
+}

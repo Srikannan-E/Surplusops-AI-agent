@@ -9,5 +9,6 @@
 backend/data
 frontend/node_modules
 frontend/dist
-evidence
+evidence/*
+!evidence/EVIDENCE.md
 MDs

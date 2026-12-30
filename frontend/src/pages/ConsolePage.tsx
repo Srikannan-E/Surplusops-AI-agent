@@ -20,12 +20,6 @@ import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, EventAnalysis, EventMenuItem, FoodEvent, HotelRecordData, JobEvent } from '../types'
 import './JobConsole.css'
 
-const scenarioLabels = {
-  bigger_expected: 'Bigger than expected',
-  nothing_left: 'Nothing left',
-  nobody_accepts: 'Nobody can take it',
-} as const
-
 type ConsoleState = 'start' | 'working' | 'done'
 type SpeechResult = { transcript: string }
 type SpeechRecognitionLike = {
@@ -46,7 +40,8 @@ const getConsoleState = (job: DemoJob): ConsoleState =>
   job.status === 'DRAFT' ? 'start' : job.status === 'SEALED' ? 'done' : 'working'
 
 const getOutcome = (job: DemoJob) =>
-  job.outcome === 'no_surplus' ? 'no_surplus'
+  job.outcome === 'cancelled_by_user' ? 'cancelled'
+    : job.outcome === 'no_surplus' ? 'no_surplus'
     : job.outcome === 'window_expired_closed_without_compost' ? 'closed'
     : job.events.some((e) => e.type === 'COMPOST_CONFIRMED') ? 'compost'
       : job.events.some((e) => e.type === 'DELIVERY_CONFIRMED') ? 'delivered' : 'human'
@@ -281,11 +276,11 @@ function PortalLinks({
     <div className="simple-portal-links" aria-label="Shareable partner portal links">
       {links.map(([label, path, capability]) => {
         const href = capability ? buildPortalShareHref(path, batchId, capability) : path
-        const publicHref = capability ? `${getPublicBaseUrl()}${href}` : href
+        const publicHref = capability ? new URL(href, getPublicBaseUrl()).toString() : href
         return (
         <div className="simple-portal-link" key={path}>
           {showQr && (capability
-            ? <QRCodeSVG aria-label={`${label} portal QR code`} value={publicHref} size={72} />
+            ? <QRCodeSVG aria-label={`${label} portal QR code`} value={publicHref} size={240} level="M" marginSize={2} />
             : <span className="portal-qr-pending">QR after confirmation</span>)}
           <span>{label}</span>
           {capability
@@ -308,16 +303,16 @@ function PortalLinks({
           {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
         </>
       )}
-      <small>Share links with the partner and mentors. No sign-in is required; each link is limited to this job and portal.</small>
+      <small>Share links only with the intended participant. Each QR opens this rescue and portal; the link acts as a bearer credential. For phone scanning, this page must use a hostname the phone can reach.</small>
     </div>
   )
 }
 
 function HallContextLink({ event }: { event: FoodEvent }) {
-  const url = `${getPublicBaseUrl()}/?hall=${encodeURIComponent(event.id)}`
+  const url = new URL(`/?hall=${encodeURIComponent(event.id)}`, getPublicBaseUrl()).toString()
   return (
     <div className="hall-context-link">
-      <QRCodeSVG aria-label={`${event.name} hall QR code`} value={url} size={72} />
+      <QRCodeSVG aria-label={`${event.name} hall QR code`} value={url} size={200} level="M" marginSize={2} />
       <span>Hall QR · {event.venue}</span>
       <a href={url} target="_blank" rel="noreferrer">Open chef link</a>
     </div>
@@ -1445,14 +1440,6 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
           <label className="simple-qr-toggle"><input checked={showQr} onChange={(e) => setShowQr(e.target.checked)} type="checkbox" />Show QR codes</label>
         </section>
         <section className="simple-control-section">
-          <h3>Pick a story</h3>
-          <div className="simple-story-list">
-            {Object.entries(scenarioLabels).map(([value, label]) => (
-              <button aria-pressed={job.scenario === value} className="simple-story" disabled={pending || job.status !== 'DRAFT'} key={value} onClick={() => void command('SCENARIO_SELECTED', 'organiser', { scenario: value })} type="button">{label}</button>
-            ))}
-          </div>
-        </section>
-        <section className="simple-control-section">
           <h3>Speed</h3>
           <div className="simple-speed-controls">
             {[1, 60].map((speed) => (
@@ -1954,6 +1941,7 @@ function ConsoleSurpriseUpdatePanel({
   const [text, setText] = useState('')
   const [pending, setPending] = useState(false)
   const [replyPopup, setReplyPopup] = useState('')
+  const [cancellationReason, setCancellationReason] = useState('')
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1962,10 +1950,25 @@ function ConsoleSurpriseUpdatePanel({
     setPending(true)
     try {
       const result = await sendSurpriseUpdate(batchId, text)
-      if (isRescueQuestion(submittedText)) setReplyPopup(result.reply)
+      if (result.cancellation_confirmation_required) setCancellationReason(submittedText)
+      else if (isRescueQuestion(submittedText)) setReplyPopup(result.reply)
       setText('')
     } catch (cause) {
       onErrorChange(cause instanceof Error ? cause.message : 'The update could not be submitted.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const confirmCancellation = async () => {
+    setPending(true)
+    onErrorChange('')
+    try {
+      const result = await sendSurpriseUpdate(batchId, cancellationReason, true)
+      setCancellationReason('')
+      setReplyPopup(result.reply)
+    } catch (cause) {
+      onErrorChange(cause instanceof Error ? cause.message : 'The rescue could not be cancelled.')
     } finally {
       setPending(false)
     }
@@ -1992,6 +1995,19 @@ function ConsoleSurpriseUpdatePanel({
         </section>
       </div>
     )}
+    {cancellationReason && (
+      <div className="agent-reply-backdrop">
+        <section aria-label="Confirm rescue cancellation" aria-modal="true" className="agent-reply-dialog" role="dialog">
+          <h2>Cancel this rescue?</h2>
+          <p><strong>Reason provided:</strong> {cancellationReason}</p>
+          <p>Confirming closes the rescue and notifies the simulated recipient and any active collection service. This cannot be undone.</p>
+          <div className="agent-confirm-actions">
+            <button className="simple-secondary" disabled={pending} onClick={() => setCancellationReason('')} type="button">Keep rescue active</button>
+            <button className="simple-primary" disabled={pending} onClick={() => void confirmCancellation()} type="button">{pending ? 'Cancelling…' : 'Confirm cancellation'}</button>
+          </div>
+        </section>
+      </div>
+    )}
     </>
   )
 }
@@ -2003,12 +2019,13 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
   return (
     <main className="simple-main done-view">
       <section className="done-card">
-        <span aria-hidden="true" className="done-check">{delivered ? '✓' : outcome === 'compost' ? '♻' : '✓'}</span>
+        <span aria-hidden="true" className="done-check">{delivered ? '✓' : outcome === 'compost' ? '♻' : outcome === 'cancelled' ? '×' : '✓'}</span>
         <p className="simple-eyebrow">DONE</p>
         <h1>
           {delivered ? `${job.estimated_weight_kg} kg reached people tonight`
             : outcome === 'compost' ? 'Composted. No safe home was found in time. Record saved.'
               : outcome === 'closed' ? 'Rescue closed. No compost collection was requested.'
+              : outcome === 'cancelled' ? 'Rescue cancelled. The reason and service notifications are recorded.'
               : outcome === 'no_surplus' ? 'No surplus remained.'
                 : 'A person stepped in to handle this rescue.'}
         </h1>

@@ -108,6 +108,8 @@ The organizer dashboard and simulation portals provide a single message composer
 
 The application routes messages to its context-answer, partner-reply, or operational-update path. Routing and agent support are bounded by deterministic workflow rules; a general question does not grant permission to change rescue state. The current general SafiOps explanation is informational, not an unrestricted general-purpose chatbot.
 
+Cancellation requests from the organizer or a scoped simulation portal require a separate confirmation before the rescue is closed. On confirmation, the application records the reason, updates the shared rescue status, and creates simulated cancellation notices for recipients and any active collection service. SafiOps explanations can retrieve relevant citations from the bundled [evidence register](./evidence/EVIDENCE.md); this is a small local reference lookup, not live web search, and cited claims remain bounded by each source’s recorded grade/read status.
+
 ### Records and impact figures
 
 - Job events are stored as a hash-chained event history.

@@ -348,11 +348,16 @@ export function sendPartnerReply(batchId: string, partner: 'food_bank' | 'charit
   })
 }
 
-export function sendSurpriseUpdate(batchId: string, text: string) {
+export function sendSurpriseUpdate(batchId: string, text: string, confirmCancellation = false) {
   const actor = portalScopeForCurrentPage()
-  return request<{ decision: Record<string, unknown>; job?: DemoJob; reply: string }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
+  return request<{
+    decision: Record<string, unknown>
+    job?: DemoJob
+    reply: string
+    cancellation_confirmation_required: boolean
+  }>(`/api/jobs/${encodeURIComponent(batchId)}/surprise-updates`, {
     method: 'POST',
-    body: JSON.stringify({ text, actor }),
+    body: JSON.stringify({ text, actor, confirm_cancellation: confirmCancellation }),
     headers: portalAuthorizationHeaders(batchId, actor),
   })
 }

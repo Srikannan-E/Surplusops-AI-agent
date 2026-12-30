@@ -40,6 +40,7 @@ class PartnerReplyRequest(StrictModel):
 class SurpriseUpdateRequest(StrictModel):
     text: str = Field(min_length=1, max_length=1200)
     actor: Literal["organiser", "food_bank", "charity", "driver", "compost"] | None = None
+    confirm_cancellation: bool = False
 
 
 ModelCall = Callable[..., AIResult]

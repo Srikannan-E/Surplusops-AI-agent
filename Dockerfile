@@ -19,6 +19,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 COPY backend/app ./app
+COPY evidence/EVIDENCE.md /app/evidence/EVIDENCE.md
 COPY --from=frontend-build /workspace/frontend/dist /app/static
 RUN mkdir -p /data
 ENV RECORD_FONT_PATH=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf

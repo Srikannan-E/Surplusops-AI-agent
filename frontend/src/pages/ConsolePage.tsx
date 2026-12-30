@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { BrandMark } from '../components/BrandMark'
+import { AgentMessage } from '../components/AgentMessage'
 import {
   Camera, Mic, Route, Settings, Plus, Trash2, MapPin, Truck, Recycle,
   Landmark, HeartHandshake, CloudRain, CalendarClock, Users, ClipboardCheck,
@@ -1990,7 +1991,7 @@ function ConsoleSurpriseUpdatePanel({
       }}>
         <section aria-label="Rescue agent answer" aria-modal="true" className="agent-reply-dialog" role="dialog" tabIndex={-1}>
           <h2>Rescue agent</h2>
-          <p>{replyPopup}</p>
+          <AgentMessage text={replyPopup} />
           <button autoFocus className="simple-primary" onClick={() => setReplyPopup('')} type="button">Close</button>
         </section>
       </div>

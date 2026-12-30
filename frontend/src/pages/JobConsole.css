@@ -9112,6 +9112,38 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   overflow-wrap: anywhere;
 }
 
+.agent-message {
+  display: grid;
+  gap: 10px;
+  color: #435149;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agent-message h3,
+.agent-message p,
+.agent-message ul {
+  margin: 0;
+}
+
+.agent-message ul {
+  display: grid;
+  gap: 8px;
+  padding-left: 22px;
+}
+
+.agent-message h3 {
+  color: #243b2d;
+  font-size: 15px;
+}
+
+.agent-message a {
+  display: inline-block;
+  margin-left: 6px;
+  color: #17643c;
+  font-weight: 700;
+}
+
 .agent-reply-dialog button {
   justify-self: end;
 }

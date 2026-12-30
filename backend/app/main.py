@@ -15,6 +15,7 @@ import mimetypes
 import secrets
 import zipfile
 import time
+import unicodedata
 from collections import deque
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
@@ -136,6 +137,16 @@ STATIC_DIR = settings.static_dir
 if not STATIC_DIR.is_dir():
     STATIC_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 EVIDENCE_REGISTER = Path(__file__).resolve().parents[2] / "evidence" / "EVIDENCE.md"
+
+
+def _normalize_one_time_code(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).translate(str.maketrans(
+        "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+        "01234567890123456789",
+    ))
+    if re.fullmatch(r"[\d\s\-‐‑‒–—−]*", normalized):
+        return re.sub(r"[\s\-‐‑‒–—−]", "", normalized)
+    return value
 
 app.add_middleware(
     CORSMiddleware,
@@ -1120,28 +1131,29 @@ def _retrieve_evidence_sources(query: str, limit: int = 2) -> list[dict[str, str
 
 def _answer_safiops_question(text: str) -> str:
     sources = _retrieve_evidence_sources(text)
-    citations = " ".join(f"[{source['id']}] {source['url']}" for source in sources)
-    outlet_context = (
-        " The register also cites a March 2026 press report about ne'ma partnering with 84 hospitality outlets "
-        "during Ramadan [B06]; this is a reported activity signal, not a measure of surplus volume or SafiOps demand."
-        if any(source["id"] == "B06" for source in sources)
-        else ""
-    )
-    evidence_note = (
-        f" Evidence register sources: {citations}."
-        if citations
-        else " The local evidence register is unavailable, so I cannot cite current external context."
-    )
-    return (
-        "SafiOps is a prototype for coordinating the operational steps around hotel/event food surplus: "
-        "staff enter and confirm food details, deterministic demo rules check the workflow, simulated "
-        "recipient/logistics services show responses and replanning, and the system records the timeline. "
-        "The evidence register lists Dubai DET hotel sustainability documentation covering food-waste "
-        "planning, records, community activity, and event reporting; this is context for the documentation "
-        "problem, not proof that hotels want or will pay for SafiOps. AI suggestions do not certify food "
-        "safety, and partners are simulated. This prototype does not contact real organizations or verify "
-        "collection." + outlet_context + evidence_note
-    )
+    response = [
+        "### What SafiOps does",
+        "SafiOps is a prototype for coordinating hotel and event food-surplus workflows. Staff enter and confirm food details, deterministic demo rules check the workflow, simulated recipient and logistics services show responses and replanning, and the system records the timeline.",
+        "",
+        "### Evidence and context",
+    ]
+    if sources:
+        response.extend(
+            f"- [{source['id']}] {source['title']} — {source['publisher']}, {source['date']}. {source['url']}"
+            for source in sources
+        )
+    else:
+        response.append("The local evidence register is unavailable, so I cannot cite external context.")
+    if any(source["id"] == "B06" for source in sources):
+        response.append(
+            "B06 reports ne’ma partnering with 84 hospitality outlets during Ramadan. It is a reported activity signal, not a measure of surplus volume or SafiOps demand."
+        )
+    response.extend([
+        "",
+        "### Important limits",
+        "These sources provide context, not proof that hotels want or will pay for SafiOps. AI suggestions do not certify food safety. Partners are simulated; this prototype does not contact real organizations or verify collection.",
+    ])
+    return "\n".join(response)
 
 
 def _is_rescue_cancellation_request(text: str) -> bool:
@@ -1150,9 +1162,10 @@ def _is_rescue_cancellation_request(text: str) -> bool:
         return False
     return bool(re.search(
         r"\b(?:please\s+)?(?:cancel|stop|end|terminate)\s+(?:(?:the|this|my|our|active)\s+)?"
-        r"(?:rescue|job|plan|pickup|collection|offer|it)\b"
+        r"(?:rescue|job|plan|pickup|collection|offer|it|this|that)\b"
         r"|\b(?:i|we)\s+(?:want|need|would like)\s+to\s+(?:cancel|stop|end|terminate)\b"
-        r"|\b(?:can|could)\s+(?:i|we|you)\s+(?:please\s+)?(?:cancel|stop|end|terminate)\b",
+        r"|\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:cancel|stop|end|terminate)\b"
+        r"|\b(?:can|could)\s+(?:i|we)\s+(?:please\s+)?(?:cancel|stop|end|terminate)\b",
         lowered,
     ))
 
@@ -1643,7 +1656,7 @@ def _verify_compost_otp(job: dict[str, Any], submitted_code: str) -> bool:
     if attempts >= 5:
         raise HTTPException(status_code=429, detail="Compost collection verification is locked after five failed attempts.")
     expected_code = str(job.get("compost_otp", ""))
-    if expected_code and secrets.compare_digest(submitted_code, expected_code):
+    if expected_code and secrets.compare_digest(_normalize_one_time_code(submitted_code), expected_code):
         return True
 
     job["compost_otp_attempts"] = attempts + 1
@@ -3889,7 +3902,7 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
         attempts = int(job.get("pickup_code_attempts", 0))
         if attempts >= 5:
             raise HTTPException(status_code=429, detail="Pickup code entry is locked after five failed attempts.")
-        if not secrets.compare_digest(request.pickup_code, str(job["pickup_code"])):
+        if not secrets.compare_digest(_normalize_one_time_code(request.pickup_code), str(job["pickup_code"])):
             job["pickup_code_attempts"] = attempts + 1
             save_job(batch_id, job)
             add_event(
@@ -3926,7 +3939,7 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
     attempts = int(job.get("delivery_pin_attempts", 0))
     if attempts >= 5:
         raise HTTPException(status_code=429, detail="PIN entry is locked after five failed attempts.")
-    if not secrets.compare_digest(request.handover_pin, str(job["delivery_pin"])):
+    if not secrets.compare_digest(_normalize_one_time_code(request.handover_pin), str(job["delivery_pin"])):
         job["delivery_pin_attempts"] = attempts + 1
         save_job(batch_id, job)
         add_event(

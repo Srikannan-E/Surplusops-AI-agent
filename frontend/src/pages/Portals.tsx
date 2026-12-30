@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '../components/BrandMark'
-import { getRecipientDeliveryPin, getRecipientHandoverDetails, getRecords, sendPartnerReply, sendSurpriseUpdate } from '../lib/api'
+import { AgentMessage } from '../components/AgentMessage'
+import { getRecipientDeliveryPin, getRecipientHandoverDetails, getRecords, normalizeOneTimeCode, sendPartnerReply, sendSurpriseUpdate } from '../lib/api'
 import { useJobSync } from '../lib/useJobSync'
 import type { DemoJob, PortalRecord } from '../types'
 import './JobConsole.css'
@@ -71,7 +72,7 @@ function RescueCancellationStatus({ job }: { job: DemoJob }) {
   return <section aria-label="Rescue cancellation status" className="portal-state-card stop-state" role="status">
     <span className="state-symbol">!</span>
     <h2>Rescue stopped</h2>
-    <p>{typeof message === 'string' ? `${message} Do not collect; follow the latest status in the shared rescue record.` : 'The rescue plan was stopped. Do not collect; follow the latest status in the shared rescue record.'}</p>
+    <p>{typeof message === 'string' ? `${message} Do not collect. Follow the latest status in the shared rescue record.` : 'The rescue plan was stopped. Do not collect. Follow the latest status in the shared rescue record.'}</p>
   </section>
 }
 
@@ -318,7 +319,7 @@ function RescueAgentPanel({ batchId, partner, showPartnerDecision = false }: {
       {showPartnerDecision && <p className="portal-caveat">The agent will review your message as an offer decision or operational update based on what you write.</p>}
       <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Reviewing your message…' : 'Send to rescue agent'}</button>
     </form>
-    {message && <p role="status">{message}</p>}
+    {message && <div role="status"><AgentMessage text={message} /></div>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {cancellationReason && <div className="agent-reply-backdrop">
       <section aria-label="Confirm rescue cancellation" aria-modal="true" className="agent-reply-dialog" role="dialog">
@@ -473,8 +474,8 @@ function DriverPortalContent() {
         {stopped ? <RescueCancellationStatus job={job} />
           : delivered ? <div className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Handover complete</h2><p>Delivery PIN recorded. Physical handover is locked.</p></div>
             : <>
-              {job.status === 'ACCEPTED' ? <div className="driver-step"><h2>Step 1 · Pickup</h2><p>Ask the recipient to show their one-time pickup code. Enter it to record custody.</p><label className="portal-field">Recipient pickup code<input autoComplete="off" inputMode="numeric" maxLength={8} value={pickupCode} onChange={(event) => setPickupCode(event.target.value.replace(/\D/g, ''))} placeholder="8-digit code" /></label><label className="portal-field">Recorded temperature (°C)<input inputMode="decimal" type="number" value={temperature} onChange={(event) => setTemperature(event.target.value)} /></label><p className="portal-caveat">Recorded at pickup only; this is not live temperature monitoring.</p><button className="button button-primary portal-wide" disabled={pending || pickupCode.length !== 8} onClick={() => void pickup()} type="button">Verify code & record pickup</button></div>
-                : pickedUp ? <div className="driver-step"><h2>Step 2 · Delivery</h2><p>Ask the recipient for the one-time delivery PIN at handover.</p><label className="portal-field">Recipient delivery PIN<input autoComplete="off" inputMode="numeric" maxLength={6} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, ''))} placeholder="6-digit PIN" /></label><button className="button button-primary portal-wide" disabled={pending || pin.length !== 6} onClick={() => void handover()} type="button">Verify PIN & confirm delivery</button></div>
+              {job.status === 'ACCEPTED' ? <div className="driver-step"><h2>Step 1 · Pickup</h2><p>Enter the 8-digit pickup code shown on this rescue’s desktop collection ticket.</p><label className="portal-field">Recipient pickup code<input autoComplete="one-time-code" enterKeyHint="done" inputMode="numeric" maxLength={8} pattern="[0-9]*" type="text" value={pickupCode} onChange={(event) => setPickupCode(normalizeOneTimeCode(event.target.value))} placeholder="8-digit code" /></label><label className="portal-field">Recorded temperature (°C)<input inputMode="decimal" type="number" value={temperature} onChange={(event) => setTemperature(event.target.value)} /></label><p className="portal-caveat">Only use the pickup code for this rescue. Recorded at pickup only; this is not live temperature monitoring.</p><button className="button button-primary portal-wide" disabled={pending || pickupCode.length !== 8} onClick={() => void pickup()} type="button">Verify code & record pickup</button></div>
+                : pickedUp ? <div className="driver-step"><h2>Step 2 · Delivery</h2><p>Enter the 6-digit delivery PIN shown in the Food Bank portal for this rescue.</p><label className="portal-field">Recipient delivery PIN<input autoComplete="one-time-code" enterKeyHint="done" inputMode="numeric" maxLength={6} pattern="[0-9]*" type="text" value={pin} onChange={(event) => setPin(normalizeOneTimeCode(event.target.value))} placeholder="6-digit PIN" /></label><p className="portal-caveat">This is a different code from the pickup code.</p><button className="button button-primary portal-wide" disabled={pending || pin.length !== 6} onClick={() => void handover()} type="button">Verify PIN & confirm delivery</button></div>
                   : <div className="portal-state-card"><span className="state-symbol">◌</span><h2>Waiting for an accepted offer</h2><p>A pickup QR and code will be available after a recipient accepts.</p></div>}
             </>}
         {formError && <p className="inline-error" role="alert">{formError}</p>}
@@ -527,7 +528,8 @@ function ComposterPortalContent() {
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
       <div className="portal-heading"><span className="step-kicker">ORGANIC WASTE FALLBACK · SIMULATED</span><h1>{requested ? 'Compost booking' : 'Compost portal'}</h1><p>{job.batch_id}</p></div>
-      {job.status === 'SEALED' && job.cancelled ? <RescueCancellationStatus job={job} /> : requested ? <section className="offer-card compost-card">
+      {confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Collection complete</h2><p>The compost collection code was verified and the simulated compost outcome is recorded in the audit package.</p></section>
+        : job.status === 'SEALED' && job.cancelled ? <RescueCancellationStatus job={job} /> : requested ? <section className="offer-card compost-card">
         <ol className="compost-progress" aria-label="Compost booking progress">
           <li className="complete"><span>1</span><strong>Requested</strong></li>
           <li className={accepted ? 'complete' : 'current'}><span>2</span><strong>Accept</strong></li>
@@ -549,13 +551,12 @@ function ComposterPortalContent() {
         </> : <>
           <div className="scheduled-collection"><strong>Collection scheduled</strong><span>{new Date(scheduledAt).toLocaleString()}</span></div>
           <p className="portal-caveat">At collection, enter the one-time code provided by the kitchen.</p>
-          <label className="portal-field">Kitchen collection code<input autoComplete="off" inputMode="numeric" maxLength={6} value={verificationCode} onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label>
+          <label className="portal-field">Kitchen collection code<input autoComplete="one-time-code" enterKeyHint="done" inputMode="numeric" maxLength={6} pattern="[0-9]*" type="text" value={verificationCode} onChange={(event) => setVerificationCode(normalizeOneTimeCode(event.target.value))} placeholder="6-digit code" /></label>
           <button className="button button-primary portal-wide" disabled={pending || verificationCode.length !== 6} onClick={() => void confirmCollection()} type="button">Verify code & confirm collection</button>
         </>}
         {formError && <p className="inline-error" role="alert">{formError}</p>}
       </section>
-        : confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Booking confirmed</h2><p>The simulated compost outcome is recorded in the tamper-evident audit package.</p></section>
-          : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No compost request yet</h2><p>If recipient routing is unsafe or unsuccessful, the agent will create a compost fallback request here.</p></section>}
+        : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No compost request yet</h2><p>If recipient routing is unsafe or unsuccessful, the agent will create a compost fallback request here.</p></section>}
       <RescueAgentPanel batchId={job.batch_id} partner="compost" showPartnerDecision={requested} />
     </div>
   </PortalFrame>

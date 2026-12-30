@@ -329,7 +329,7 @@ Open `http://localhost:5173`. To point the frontend to another backend origin:
 VITE_API_BASE_URL=http://localhost:8000 npm run dev
 ```
 
-For phone testing, use HTTPS for browser location and speech features where required. Keep provider credentials in `backend/.env`; never place secrets in frontend variables or source control. Start from [backend/.env.example](./backend/.env.example).
+For phone testing on the same Wi-Fi, open the frontend using the computer's LAN hostname or IP and allow the phone to reach port 8000 on that computer. A configured `localhost` API URL is automatically changed to the current LAN host during development. In a deployed app, keep the API same-origin or configure a publicly reachable API URL; a phone's `localhost` refers to the phone, not the computer serving the app. Use HTTPS for browser location and speech features where required. Keep provider credentials in `backend/.env`; never place secrets in frontend variables or source control. Start from [backend/.env.example](./backend/.env.example).
 
 ### Deployment
 

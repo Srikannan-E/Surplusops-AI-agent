@@ -1,13 +1,64 @@
 import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, HotelRecordData, JobCommandType, PortalRecord, RescueResult, ServiceId, SimulationEvent } from '../types'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL
-  ?? (import.meta.env.DEV ? `${window.location.protocol}//${window.location.hostname}:8000` : '')
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1'])
+
+export function resolveApiBaseUrl(
+  configuredUrl: string | undefined,
+  development: boolean,
+  location: Pick<Location, 'hostname' | 'origin' | 'protocol'>,
+): string {
+  const configured = configuredUrl?.trim()
+  if (configured) {
+    let configuredHost = ''
+    try {
+      configuredHost = new URL(configured).hostname.toLowerCase()
+    } catch {
+      return configured
+    }
+    if (LOOPBACK_HOSTNAMES.has(configuredHost) && !LOOPBACK_HOSTNAMES.has(location.hostname.toLowerCase())) {
+      return development ? `${location.protocol}//${location.hostname}:8000` : location.origin
+    }
+    return configured
+  }
+  return development ? `${location.protocol}//${location.hostname}:8000` : ''
+}
+
+export function resolvePublicBaseUrl(configuredUrl: string | null | undefined, currentOrigin: string): string {
+  const configured = configuredUrl?.trim()
+  if (!configured) return currentOrigin
+  try {
+    const configuredHost = new URL(configured).hostname.toLowerCase()
+    const currentHost = new URL(currentOrigin).hostname.toLowerCase()
+    if (LOOPBACK_HOSTNAMES.has(configuredHost) && !LOOPBACK_HOSTNAMES.has(currentHost)) {
+      return currentOrigin
+    }
+  } catch {
+    return configured
+  }
+  return configured
+}
+
+const API_BASE = resolveApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL,
+  import.meta.env.DEV,
+  window.location,
+)
 
 export function getPublicBaseUrl(): string {
   const runtimeConfig = (window as Window & {
     __SURPLUSOPS_CONFIG__?: { publicBaseUrl?: string | null }
   }).__SURPLUSOPS_CONFIG__
-  return runtimeConfig?.publicBaseUrl || import.meta.env.VITE_PUBLIC_BASE_URL || window.location.origin
+  return resolvePublicBaseUrl(
+    runtimeConfig?.publicBaseUrl || import.meta.env.VITE_PUBLIC_BASE_URL,
+    window.location.origin,
+  )
+}
+
+export function normalizeOneTimeCode(value: string): string {
+  return value.normalize('NFKC')
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[^\d]/g, '')
 }
 
 export const portalCapabilityStorageKey = (batchId: string) => `surplusops.portal-capabilities.${batchId}`

@@ -289,6 +289,9 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(general_question.status_code, 200, general_question.text)
         self.assertIn("prototype for coordinating", general_question.json()["reply"])
         self.assertIn("does not contact real organizations", general_question.json()["reply"])
+        self.assertIn("### What SafiOps does", general_question.json()["reply"])
+        self.assertIn("- [G01]", general_question.json()["reply"])
+        self.assertIn("https://", general_question.json()["reply"])
         self.assertIn("DET", general_question.json()["reply"])
         self.assertIn("G01", general_question.json()["reply"])
         self.assertIn("84 hospitality outlets", general_question.json()["reply"])
@@ -314,7 +317,7 @@ class RescueWorkflowTests(unittest.TestCase):
         capabilities = create_portal_capabilities(job["batch_id"])
         url = f"/api/jobs/{job['batch_id']}/surprise-updates"
         headers = {"Authorization": f"Bearer {capabilities['organiser']}"}
-        reason = "Cancel this rescue because the event team changed the plan."
+        reason = "Could you cancel this? The event team changed the plan."
 
         confirmation = self.client.post(
             url,
@@ -665,11 +668,11 @@ class RescueWorkflowTests(unittest.TestCase):
                 f"/api/jobs/{batch_id}/handover-credentials",
             )
             if details.status_code == 200:
-                command_payload["pickup_code"] = details.json()["pickup_code"]
+                command_payload.setdefault("pickup_code", details.json()["pickup_code"])
         if command_type == "DELIVERY_CONFIRMED":
             details = self.client.get(f"/api/jobs/{batch_id}/handover-credentials")
             if details.status_code == 200:
-                command_payload["pin"] = details.json()["delivery_pin"]
+                command_payload.setdefault("pin", details.json()["delivery_pin"])
         if command_type == "COMPOST_CONFIRMED":
             current = self.client.get(f"/api/jobs/{batch_id}").json()
             if current.get("compost_booking_status") != "accepted":
@@ -686,7 +689,7 @@ class RescueWorkflowTests(unittest.TestCase):
                 )
             details = self.client.get(f"/api/jobs/{batch_id}/compost-credentials")
             if details.status_code == 200:
-                command_payload["verification_code"] = details.json()["verification_code"]
+                command_payload.setdefault("verification_code", details.json()["verification_code"])
         scope = {
             "recipient": "food_bank",
             "driver": "driver",
@@ -1402,9 +1405,10 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertTrue(any(event["type"] == "COLLECTION_DISPATCHED" for event in accepted.json()["events"]))
         self.assertNotIn("delivery_pin", accepted.json())
         self.assertNotIn("pickup_code", accepted.json())
-        delivery_pin = self.client.get(
+        credentials = self.client.get(
             f"/api/jobs/{batch_id}/handover-credentials",
-        ).json()["delivery_pin"]
+        ).json()
+        delivery_pin = credentials["delivery_pin"]
         code_event = next(
             event for event in accepted.json()["events"]
             if event["type"] == "TOOL_CALL"
@@ -1419,7 +1423,13 @@ class RescueWorkflowTests(unittest.TestCase):
             "event-pickup-record",
             "PICKUP_CONFIRMED",
             "driver",
-            {"temperature_c": 4.2},
+            {
+                "temperature_c": 4.2,
+                "pickup_code": " ".join(credentials["pickup_code"].translate(str.maketrans(
+                    "0123456789",
+                    "٠١٢٣٤٥٦٧٨٩",
+                ))),
+            },
         )
         self.assertEqual(picked_up.status_code, 200)
         delivered = self.job_command(
@@ -1427,7 +1437,12 @@ class RescueWorkflowTests(unittest.TestCase):
             "event-delivery-record",
             "DELIVERY_CONFIRMED",
             "driver",
-            {"pin": delivery_pin},
+            {
+                "pin": " ".join(delivery_pin.translate(str.maketrans(
+                    "0123456789",
+                    "۰۱۲۳۴۵۶۷۸۹",
+                ))),
+            },
         )
         self.assertEqual(delivered.status_code, 200)
         self.assertEqual(delivered.json()["status"], "SEALED")
@@ -1858,7 +1873,17 @@ class RescueWorkflowTests(unittest.TestCase):
             {"scheduled_at": scheduled_at},
         )
         self.assertEqual(scheduled.json()["compost_scheduled_at"], scheduled_at)
-        collected = self.job_command(batch_id, "compost-collect-01", "COMPOST_CONFIRMED", "composter")
+        compost_code = self.client.get(f"/api/jobs/{batch_id}/compost-credentials").json()["verification_code"]
+        collected = self.job_command(
+            batch_id,
+            "compost-collect-01",
+            "COMPOST_CONFIRMED",
+            "composter",
+            {"verification_code": " ".join(compost_code.translate(str.maketrans(
+                "0123456789",
+                "۰۱۲۳۴۵۶۷۸۹",
+            )))},
+        )
         self.assertEqual(collected.json()["status"], "SEALED")
 
     def test_hash_chain_verifies_and_detects_event_changes(self):

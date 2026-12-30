@@ -6,7 +6,10 @@ import {
   getLinkedJobId,
   getDemoAdminToken,
   menuExtractionFailureMessage,
+  normalizeOneTimeCode,
   portalCapabilityStorageKey,
+  resolveApiBaseUrl,
+  resolvePublicBaseUrl,
   saveDemoAdminToken,
   sendJobCommand,
 } from './api'
@@ -24,6 +27,51 @@ describe('portal capability headers', () => {
     sessionStorage.clear()
     delete (window as Window & { __SURPLUSOPS_CONFIG__?: unknown }).__SURPLUSOPS_CONFIG__
     window.history.replaceState({}, '', '/')
+  })
+
+  describe('API base URL resolution for shared portal links', () => {
+    it('replaces a configured localhost API address for a phone using a public production host', () => {
+      expect(resolveApiBaseUrl('http://localhost:8000', false, {
+        hostname: 'safiops.example',
+        origin: 'https://safiops.example',
+        protocol: 'https:',
+      })).toBe('https://safiops.example')
+    })
+
+    describe('mobile one-time code input normalization', () => {
+      it('preserves zero-padded codes and normalizes Arabic and Persian numeral keyboards', () => {
+        expect(normalizeOneTimeCode('0012 3456')).toBe('00123456')
+        expect(normalizeOneTimeCode('٠٠١٢٣٤٥٦')).toBe('00123456')
+        expect(normalizeOneTimeCode('۰۶۵۴۳۲')).toBe('065432')
+        expect(normalizeOneTimeCode('００１２３４')).toBe('001234')
+      })
+    })
+
+    it('uses the phone-reachable host and backend port for a development share link', () => {
+      expect(resolveApiBaseUrl('http://127.0.0.1:8000', true, {
+        hostname: '192.168.1.20',
+        origin: 'http://192.168.1.20:5173',
+        protocol: 'http:',
+      })).toBe('http://192.168.1.20:8000')
+    })
+
+    it('preserves localhost API configuration in the local browser', () => {
+      expect(resolveApiBaseUrl('http://localhost:8000', true, {
+        hostname: 'localhost',
+        origin: 'http://localhost:5173',
+        protocol: 'http:',
+      })).toBe('http://localhost:8000')
+    })
+
+    it('prevents a localhost-configured portal QR from being shared to a remote device', () => {
+      expect(resolvePublicBaseUrl('http://localhost:5173', 'https://safiops.example'))
+        .toBe('https://safiops.example')
+    })
+
+    it('keeps an explicitly configured public portal origin', () => {
+      expect(resolvePublicBaseUrl('https://demo.example', 'https://safiops.example'))
+        .toBe('https://demo.example')
+    })
   })
 
   it('sends the entered admin token with reset commands', async () => {
@@ -79,6 +127,24 @@ describe('portal capability headers', () => {
     expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe(`Bearer ${sharedCapability}`)
     expect(new Headers(fetchMock.mock.calls[1][1].headers).get('Authorization')).toBe(`Bearer ${sharedCapability}`)
     expect(sessionStorage.getItem('surplusops.owner-capability.DEMO-SHARED')).toBeNull()
+  })
+
+  it('uses the driver-scoped shared capability for a scanned collection link', async () => {
+    const driverCapability = capability('DEMO-DRIVER', 'driver')
+    window.history.replaceState({}, '', `/portal/food-bank?tab=collection&job=DEMO-DRIVER#cap=${encodeURIComponent(driverCapability)}`)
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ batch_id: 'DEMO-DRIVER' }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await sendJobCommand('DEMO-DRIVER', 'PICKUP_CONFIRMED', 'driver', {
+      pickup_code: '00123456',
+      temperature_c: 4,
+    })
+
+    const init = fetchMock.mock.calls[0][1]
+    expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${driverCapability}`)
+    expect(JSON.parse(String(init.body))).toMatchObject({ actor: 'driver', payload: { pickup_code: '00123456' } })
   })
 
   it('does not send an admin command when the required token is empty', async () => {

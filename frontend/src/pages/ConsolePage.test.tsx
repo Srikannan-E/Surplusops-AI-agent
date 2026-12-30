@@ -1045,10 +1045,13 @@ describe('ConsolePage three-state presentation', () => {
     render(<DriverPortalPage />)
 
     expect(await screen.findByRole('heading', { name: 'Driver handover' })).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Recipient pickup code'), { target: { value: '12345678' } })
+    const pickupField = screen.getByLabelText('Recipient pickup code') as HTMLInputElement
+    expect(pickupField.type).toBe('text')
+    expect(pickupField.inputMode).toBe('numeric')
+    fireEvent.change(pickupField, { target: { value: '00123456' } })
     fireEvent.click(screen.getByRole('button', { name: 'Verify code & record pickup' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('PICKUP_CONFIRMED', 'driver', {
-      pickup_code: '12345678',
+      pickup_code: '00123456',
       temperature_c: 4,
     }))
     expect(screen.queryByText('12345678')).toBeNull()
@@ -1066,10 +1069,13 @@ describe('ConsolePage three-state presentation', () => {
     render(<DriverPortalPage />)
 
     expect(await screen.findByRole('heading', { name: 'Step 2 · Delivery' })).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Recipient delivery PIN'), { target: { value: '654321' } })
+    const pinField = screen.getByLabelText('Recipient delivery PIN') as HTMLInputElement
+    expect(pinField.type).toBe('text')
+    expect(pinField.inputMode).toBe('numeric')
+    fireEvent.change(pinField, { target: { value: '006543' } })
     fireEvent.click(screen.getByRole('button', { name: 'Verify PIN & confirm delivery' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('DELIVERY_CONFIRMED', 'driver', {
-      pin: '654321',
+      pin: '006543',
     }))
   })
 
@@ -1144,6 +1150,22 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(screen.getByLabelText('Kitchen collection code'), { target: { value: '321654' } })
     expect((verify as HTMLButtonElement).disabled).toBe(false)
     expect(screen.queryByLabelText('Access code')).toBeNull()
+  })
+
+  it('shows confirmed compost collection ahead of an earlier rescue-cancelled flag', async () => {
+    const job = makeJob({
+      status: 'SEALED',
+      cancelled: true,
+      events: [
+        makeEvent('RESCUE_PLAN_CANCELLED', 'The food safety window expired before collection.'),
+        makeEvent('COMPOST_CONFIRMED', 'The simulated compost collection was completed.'),
+      ],
+    })
+    setJob(job)
+    render(<ComposterPortalPage />)
+
+    expect(await screen.findByRole('heading', { name: 'Collection complete' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Rescue stopped' })).toBeNull()
   })
 
   async function getToCheckView() {

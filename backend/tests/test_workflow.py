@@ -139,10 +139,10 @@ class RescueWorkflowTests(unittest.TestCase):
     def test_public_demo_admin_controls_require_configured_token(self):
         job = self.client.get("/api/jobs/active").json()
         command = {
-            "type": "DEMO_CLOCK_CHANGED",
+            "type": "SCENARIO_SELECTED",
             "actor": "organiser",
-            "payload": {"speed": 1},
-            "idempotency_key": "admin-clock-test",
+            "payload": {"scenario": "happy_path"},
+            "idempotency_key": "admin-scenario-test",
         }
         with patch.object(main_app.settings, "demo_admin_token", "test-admin-token"):
             denied = self.client.post(f"/api/jobs/{job['batch_id']}/commands", json=command)
@@ -153,6 +153,17 @@ class RescueWorkflowTests(unittest.TestCase):
                 headers={"X-Demo-Admin-Token": "test-admin-token"},
             )
             self.assertEqual(allowed.status_code, 200)
+            clock = self.client.post(
+                f"/api/jobs/{job['batch_id']}/commands",
+                json={
+                    "type": "DEMO_CLOCK_CHANGED",
+                    "actor": "organiser",
+                    "payload": {"speed": 60},
+                    "idempotency_key": "owner-clock-without-admin-token",
+                },
+            )
+            self.assertEqual(clock.status_code, 200, clock.text)
+            self.assertEqual(clock.json()["clock_speed"], 60)
             reset = self.client.post(
                 f"/api/jobs/{job['batch_id']}/commands",
                 json={

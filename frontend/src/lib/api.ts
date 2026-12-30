@@ -376,7 +376,7 @@ export async function sendJobCommand(
     : actor === 'driver' ? 'driver'
       : actor === 'recipient' ? window.location.pathname.includes('charity') ? 'charity' : 'food_bank'
         : 'organiser'
-  const adminCommand = ['DEMO_CLOCK_CHANGED', 'SCENARIO_SELECTED'].includes(type)
+  const adminCommand = type === 'SCENARIO_SELECTED'
   if (adminCommand && isDemoAdminTokenRequired() && !getDemoAdminToken()) {
     throw new Error('This demo action needs administrator access. Ask the demo operator to verify the current DEMO_ADMIN_TOKEN in Railway Variables.')
   }

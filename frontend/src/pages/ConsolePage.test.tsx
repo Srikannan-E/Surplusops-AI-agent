@@ -548,8 +548,12 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(screen.getByRole('button', { name: 'Reset shared demo' })).toBeTruthy()
     expect(screen.queryByLabelText('Demo admin token')).toBeNull()
-    expect(screen.queryByRole('heading', { name: 'Speed' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Speed' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Real time' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '60x sped up' })).toBeTruthy()
 
+    fireEvent.click(screen.getByRole('button', { name: '60x sped up' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith('DEMO_CLOCK_CHANGED', 'organiser', { speed: 60 }))
     fireEvent.click(screen.getByRole('button', { name: 'Reset shared demo' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('JOB_RESET', 'organiser'))
   })

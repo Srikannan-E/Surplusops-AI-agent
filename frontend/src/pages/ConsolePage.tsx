@@ -11,7 +11,7 @@ import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
   downloadJobFile, getFoodEvents, getJob, getHotelRecord,
-  buildPortalShareHref, getPublicBaseUrl, isDemoAdminTokenRequired,
+  buildPortalShareHref, getPublicBaseUrl,
   createDemoJob, setSessionDemoJobId,
   menuExtractionFailureMessage, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey,
   sendSurpriseUpdate, selectFoodEvent,
@@ -1424,14 +1424,14 @@ function DemoControls({ job, onClose, adminMessage }: { job: DemoJob; onClose: (
           />
           <label className="simple-qr-toggle"><input checked={showQr} onChange={(e) => setShowQr(e.target.checked)} type="checkbox" />Show QR codes</label>
         </section>
-        {!isDemoAdminTokenRequired() && <section className="simple-control-section">
+        <section className="simple-control-section">
           <h3>Speed</h3>
           <div className="simple-speed-controls">
             {[1, 60].map((speed) => (
               <button aria-pressed={job.clock_speed === speed} className="simple-story" disabled={pending} key={speed} onClick={() => void command('DEMO_CLOCK_CHANGED', 'organiser', { speed })} type="button">{speed === 1 ? 'Real time' : '60x sped up'}</button>
             ))}
           </div>
-        </section>}
+        </section>
         {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
       </aside>
     </div>

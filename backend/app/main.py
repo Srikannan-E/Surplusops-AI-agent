@@ -2045,7 +2045,7 @@ def post_job_command(
     authorization: str | None = Header(default=None),
     x_demo_admin_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    if command.type in {"DEMO_CLOCK_CHANGED", "SCENARIO_SELECTED"}:
+    if command.type == "SCENARIO_SELECTED":
         _require_demo_admin_token(x_demo_admin_token)
     with _job_command_lock:
         job = get_job(batch_id)

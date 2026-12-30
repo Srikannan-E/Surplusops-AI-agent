@@ -144,14 +144,14 @@ describe('portal capability headers', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ actor: 'driver', payload: { pickup_code: '00123456' } })
   })
 
-  it('still protects global admin controls when the required token is empty', async () => {
+  it('still protects scenario selection when the required token is empty', async () => {
     ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
       demoAdminTokenRequired: true,
     }
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(sendJobCommand('DEMO-TEST', 'DEMO_CLOCK_CHANGED', 'organiser', { speed: 60 }))
+    await expect(sendJobCommand('DEMO-TEST', 'SCENARIO_SELECTED', 'organiser', { scenario: 'happy_path' }))
       .rejects.toThrow('This demo action needs administrator access')
     expect(fetchMock).not.toHaveBeenCalled()
   })
@@ -167,7 +167,7 @@ describe('portal capability headers', () => {
     ))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(sendJobCommand('DEMO-TEST', 'DEMO_CLOCK_CHANGED', 'organiser', { speed: 60 }))
+    await expect(sendJobCommand('DEMO-TEST', 'SCENARIO_SELECTED', 'organiser', { scenario: 'happy_path' }))
       .rejects.toThrow('This demo action needs administrator access')
   })
 

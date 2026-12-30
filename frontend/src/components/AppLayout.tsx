@@ -7,7 +7,7 @@ import '../App.css'
 
 const personaItems = [
   { value: '/chef', label: 'Chef' },
-  { value: '/recipient', label: 'Recipient' },
+  { value: '/recipient', label: 'Food bank or charity' },
   { value: '/driver', label: 'Driver' },
   { value: '/organiser', label: 'Organiser' },
   { value: '/audit', label: 'Hotel manager' },
@@ -15,29 +15,29 @@ const personaItems = [
 
 const navGroups = [
   {
-    label: 'Rescue flow',
+    label: 'Extra-food plan',
     links: [
-      { to: '/chef', label: 'Chef intake', icon: '01' },
-      { to: '/command', label: 'Agent command centre', icon: '02' },
-      { to: '/recipient', label: 'Recipient portal', icon: '03' },
-      { to: '/driver', label: 'Driver and handover', icon: '04' },
-      { to: '/organiser', label: 'Organiser alert', icon: '05' },
+      { to: '/chef', label: 'Enter food details', icon: '01' },
+      { to: '/command', label: 'Plan dashboard', icon: '02' },
+      { to: '/recipient', label: 'Food bank or charity', icon: '03' },
+      { to: '/driver', label: 'Pickup and delivery', icon: '04' },
+      { to: '/organiser', label: 'Manager review', icon: '05' },
     ],
   },
   {
-    label: 'Evidence',
+    label: 'Records',
     links: [
-      { to: '/compost', label: 'Compost booking', icon: '06' },
-      { to: '/audit', label: 'Audit and dashboard', icon: '07' },
-      { to: '/requests', label: 'Partner requests log', icon: '08' },
+      { to: '/compost', label: 'Organic-waste pickup', icon: '06' },
+      { to: '/audit', label: 'Activity record', icon: '07' },
+      { to: '/requests', label: 'Service request list', icon: '08' },
     ],
   },
   {
-    label: 'Mock adapters',
+    label: 'Demo service pages',
     links: [
-      { to: '/services/uae-food-bank', label: 'Food Bank adapter', icon: 'A1' },
-      { to: '/services/collecteroo', label: 'Collecteroo adapter', icon: 'A2' },
-      { to: '/services/reloop', label: 'Reloop adapter', icon: 'A3' },
+      { to: '/services/uae-food-bank', label: 'Food Bank', icon: 'A1' },
+      { to: '/services/collecteroo', label: 'Collection service', icon: 'A2' },
+      { to: '/services/reloop', label: 'Organic-waste service', icon: 'A3' },
       { to: '/services/registered-charity', label: 'Registered charity', icon: 'A4' },
     ],
   },
@@ -71,12 +71,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
           <BrandMark className="brand-mark" />
           <span>
             SafiOps
-            <small>Dubai Rescue Network</small>
+            <small>Dubai Food Recovery</small>
           </span>
         </div>
         <div className="topbar-right">
           <span className="connection">
-            {apiStatus === 'checking' ? 'Checking API' : apiStatus === 'online' ? 'Simulation API online' : 'API offline'}
+            {apiStatus === 'checking' ? 'Checking connection' : apiStatus === 'online' ? 'Demo service online' : 'Service offline'}
           </span>
           <label className="persona-switcher">
             <span>Viewing as</span>
@@ -111,8 +111,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
             ))}
           </nav>
           <div className="sidebar-note">
-            <strong>Simulation only</strong>
-            These portals do not contact government services, charities, couriers, or waste providers.
+            <strong>Demo only</strong>
+            These pages do not contact government services, charities, drivers, or waste services.
           </div>
         </aside>
         <main className="main">{children}</main>

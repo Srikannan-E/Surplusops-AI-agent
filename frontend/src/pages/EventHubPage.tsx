@@ -119,7 +119,7 @@ export function EventHubPage() {
       setMenuItems(result.items)
       setMenuConfirmed(false)
       if (!draft.name) setDraft((current) => ({ ...current, name: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') }))
-      if (!result.items.length) setError(`${menuExtractionFailureMessage(result.model)} The event can still be saved for a quick rescue.`)
+      if (!result.items.length) setError(`${menuExtractionFailureMessage(result.model)} The event can still be saved for a quick food plan.`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not extract the menu.')
     } finally {
@@ -157,7 +157,7 @@ export function EventHubPage() {
       return
     }
     if (menuItems.length && (!menuConfirmed || menuItems.some((item) => !item.confirmed))) {
-      setError('Confirm the extracted menu details, or remove the menu and save this as a quick-rescue event.')
+      setError('Confirm the menu details, or remove the menu and save this as a quick food plan.')
       return
     }
     setBusy(true)
@@ -209,11 +209,11 @@ export function EventHubPage() {
 
   const startIntake = async (event?: FoodEvent, quick = false) => {
     if (!job) {
-      setError('The active rescue is still loading. Try again in a moment.')
+      setError('The active food plan is still loading. Try again in a moment.')
       return
     }
     if (event && (event.location_latitude == null || event.location_longitude == null)) {
-      setError(`Add pickup coordinates to ${event.name} before starting a rescue so live weather can be checked.`)
+      setError(`Add pickup coordinates to ${event.name} before starting a food plan so live weather can be checked.`)
       return
     }
     try {
@@ -225,7 +225,7 @@ export function EventHubPage() {
       if (event) query.set('event_id', event.id)
       navigate(`/intake?${query.toString()}`)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not start a new rescue.')
+      setError(cause instanceof Error ? cause.message : 'Could not start a new food plan.')
     }
   }
 
@@ -243,7 +243,7 @@ export function EventHubPage() {
       </div>
       {error && <p className="simple-error" role="alert">{error}</p>}
       {notice && <p className="result-banner" role="status">{notice}</p>}
-      {rescueInProgress && <div className="active-rescue-banner"><span><strong>A rescue is in progress in this browser session</strong><small>Resume it here, or start a separate rescue. Other devices use their own isolated sessions.</small></span><button className="simple-primary" onClick={() => navigate(`/intake?job=${encodeURIComponent(job?.batch_id ?? '')}`)} type="button">Resume rescue</button></div>}
+      {rescueInProgress && <div className="active-rescue-banner"><span><strong>A food plan is in progress in this browser session</strong><small>Resume it here or start a separate plan. Other devices use separate sessions.</small></span><button className="simple-primary" onClick={() => navigate(`/intake?job=${encodeURIComponent(job?.batch_id ?? '')}`)} type="button">Resume food plan</button></div>}
       {showForm ? <form className="event-edit-form" onSubmit={(event) => void saveEvent(event)}>
         <div className="event-edit-header"><h2>{editing ? 'Edit event' : 'New event'}</h2><button className="simple-secondary" onClick={() => setShowForm(false)} type="button">Cancel</button></div>
         <div className="event-edit-grid">
@@ -279,7 +279,7 @@ export function EventHubPage() {
         <div className="event-edit-actions"><button className="simple-primary" disabled={busy} type="submit">{busy ? 'Saving…' : editing ? 'Save changes' : 'Save event'}</button></div>
       </form> : <>
         <div className="event-hub-actions">
-          <button className="quick-rescue-entry" onClick={() => void startIntake(undefined, true)} type="button"><Route size={19} /><span><strong>Quick rescue</strong><small>No event card or menu needed</small></span></button>
+          <button className="quick-rescue-entry" onClick={() => void startIntake(undefined, true)} type="button"><Route size={19} /><span><strong>Quick food plan</strong><small>No event card or menu needed</small></span></button>
           <span className="event-count">{events.length} saved event{events.length === 1 ? '' : 's'}</span>
         </div>
         {events.length ? <div className="event-hub-list">{events.map((event) => <article className="event-hub-item" key={event.id}>
@@ -288,10 +288,10 @@ export function EventHubPage() {
             <button aria-label={`Edit ${event.name}`} className="icon-action" onClick={() => beginEdit(event)} title="Edit event" type="button"><Pencil size={16} /></button>
             <button aria-label={`Delete ${event.name}`} className="icon-action danger-action" disabled={busy} onClick={() => void remove(event)} title="Delete event" type="button"><Trash2 size={16} /></button>
             {event.menu_items.length > 0
-              ? <button className="simple-primary" onClick={() => void startIntake(event)} type="button"><Camera size={16} />Menu intake</button>
-              : <button className="simple-primary" onClick={() => void startIntake(event, true)} type="button"><Route size={16} />Quick rescue</button>}
+              ? <button className="simple-primary" onClick={() => void startIntake(event)} type="button"><Camera size={16} />Use event menu</button>
+              : <button className="simple-primary" onClick={() => void startIntake(event, true)} type="button"><Route size={16} />Quick food plan</button>}
           </div>
-        </article>)}</div> : <div className="event-hub-empty"><CalendarDays size={26} /><p>No saved events yet</p><span>Create an event, or start a quick rescue for a small event.</span></div>}
+        </article>)}</div> : <div className="event-hub-empty"><CalendarDays size={26} /><p>No saved events yet</p><span>Create an event, or start a quick food plan for a small event.</span></div>}
       </>}
     </main>
   </div>

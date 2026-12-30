@@ -2143,7 +2143,6 @@ button:disabled {
   color: #51461b;
   font-size: 12px;
   font-weight: 650;
-  text-transform: uppercase;
 }
 
   .intake-stepper {
@@ -9993,5 +9992,46 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .agent-confirm-actions > button {
     flex: 1 1 100%;
     min-height: 44px;
+  }
+}
+
+.portal-screen .step-kicker {
+  font-size: 11px;
+  letter-spacing: .06em;
+}
+
+.portal-screen .offer-data span,
+.portal-screen .offer-dishes > span {
+  font-size: 12px;
+}
+
+.portal-screen .offer-data strong,
+.portal-screen .offer-dishes strong {
+  font-size: 14px;
+}
+
+.portal-screen .simulated-tag,
+.portal-screen .offer-live {
+  font-size: 10px;
+}
+
+.portal-screen .offer-partner small,
+.portal-screen .event-notice-simulation {
+  font-size: 11px;
+}
+
+.working-view .agent-status-steps li,
+.working-view .process-step-name,
+.working-view .process-state-label {
+  font-size: 12px;
+}
+
+.working-view .agent-status-steps li {
+  line-height: 1.35;
+}
+
+@media (max-width: 540px) {
+  .portal-screen .offer-data strong {
+    font-size: 13px;
   }
 }

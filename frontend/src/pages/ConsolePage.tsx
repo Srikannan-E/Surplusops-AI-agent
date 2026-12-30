@@ -132,7 +132,7 @@ function useLiveRemainingSeconds(job: DemoJob) {
 function rescueHero(job: DemoJob) {
   if (job.status === 'HUMAN_TAKEOVER' || job.human_takeover) {
     return {
-      title: 'Rescue in progress: A person has taken over',
+      title: 'Food plan: A person has taken over',
       mobile: 'Human review',
       caption: 'A person is placing this food',
       mobileCaption: 'Person alerted',
@@ -141,9 +141,9 @@ function rescueHero(job: DemoJob) {
   if (job.status === 'COMPOST_REQUESTED') {
     return {
       title: job.scenario === 'nobody_accepts'
-        ? 'Rescue in progress: Nobody could take it'
-        : 'Rescue in progress: Compost is scheduled',
-      mobile: 'Food Rescue',
+        ? 'Food plan: No one could accept it'
+        : 'Food plan: Organic-waste collection is scheduled',
+      mobile: 'Food pickup',
       caption: 'Collection code is ready to share',
       mobileCaption: 'Visual timer',
     }
@@ -152,61 +152,61 @@ function rescueHero(job: DemoJob) {
     return {
       title: 'Food safety window expired',
       mobile: 'Safety time over',
-      caption: 'Human-food donation is no longer safe. Choose compost collection or close this rescue.',
-      mobileCaption: 'Choose compost or close the rescue',
+      caption: 'Donation for people is no longer safe. Choose organic-waste collection or close this food plan.',
+      mobileCaption: 'Choose collection or close the plan',
     }
   }
   if (job.status === 'PICKED_UP') {
     return {
-      title: 'Rescue in progress: On the way',
-      mobile: 'Food Rescue',
-      caption: 'Time left to finish the handover',
+      title: 'Food plan: Pickup is on the way',
+      mobile: 'Food pickup',
+      caption: 'Time left to complete delivery',
       mobileCaption: 'Visual timer',
     }
   }
   if (job.status === 'ACCEPTED') {
     return {
-      title: 'Rescue in progress: Pickup is booked',
-      mobile: 'Food Rescue',
-      caption: 'Time left to hand it over safely',
+      title: 'Food plan: Pickup is booked',
+      mobile: 'Food pickup',
+      caption: 'Time left to hand over the food safely',
       mobileCaption: 'Visual timer',
     }
   }
   if (job.scenario === 'bigger_expected') {
     return {
-      title: 'Rescue in progress: More than expected',
-      mobile: 'Food Rescue',
-      caption: 'Time left to place the extra food',
+      title: 'Food plan: More food than expected',
+      mobile: 'Food pickup',
+      caption: 'Time left to find a home for the extra food',
       mobileCaption: 'Visual timer',
     }
   }
   if (job.scenario === 'nobody_accepts') {
     return {
-      title: 'Rescue in progress: Still finding a home',
-      mobile: 'Food Rescue',
-      caption: 'Time left to place it safely',
+      title: 'Food plan: Finding a recipient',
+      mobile: 'Food pickup',
+      caption: 'Time left to place the food safely',
       mobileCaption: 'Visual timer',
     }
   }
   if (job.scenario === 'decline_then_recover') {
     return {
-      title: 'Rescue in progress: Asking the next partner',
-      mobile: 'Food Rescue',
-      caption: 'Time left to place it safely',
+      title: 'Food plan: Contacting the next charity',
+      mobile: 'Food pickup',
+      caption: 'Time left to place the food safely',
       mobileCaption: 'Visual timer',
     }
   }
   if (job.scenario === 'nothing_left') {
     return {
-      title: 'Rescue in progress: Checking what is left',
-      mobile: 'Food Rescue',
+      title: 'Food plan: Checking what is left',
+      mobile: 'Food pickup',
       caption: 'Time left to confirm the outcome',
       mobileCaption: 'Visual timer',
     }
   }
   return {
-    title: 'Rescue in progress: Finding a home',
-    mobile: 'Food Rescue',
+    title: 'Food plan: Finding a recipient',
+    mobile: 'Food pickup',
     caption: 'Time left to place it safely',
     mobileCaption: 'Visual timer',
   }
@@ -271,10 +271,10 @@ function PortalLinks({
     ['Food Bank', '/portal/food-bank', capabilities.food_bank],
     ['Driver', '/portal/food-bank?tab=collection', capabilities.driver],
     ['Charity', '/portal/charity', capabilities.charity],
-    ['Compost', '/portal/compost', capabilities.compost],
+    ['Organic waste', '/portal/compost', capabilities.compost],
   ] as const
   return (
-    <div className="simple-portal-links" aria-label="Shareable partner portal links">
+    <div className="simple-portal-links" aria-label="Shareable service links">
       {links.map(([label, path, capability]) => {
         const href = capability ? buildPortalShareHref(path, batchId, capability) : path
         const publicHref = capability ? new URL(href, getPublicBaseUrl()).toString() : href
@@ -293,18 +293,18 @@ function PortalLinks({
         <>
           <p className="portal-links-pending" role="status">
             {canRecover
-              ? 'Secure links are missing for this confirmed rescue. Restore them to open partner screens.'
-              : 'Secure links are issued after chef confirmation.'}
+              ? 'Secure links are missing for this food plan. Restore them to open service pages.'
+              : 'Secure links are issued after the kitchen confirms the food details.'}
           </p>
           {canRecover && (
             <button className="simple-secondary portal-links-recover" disabled={recovering} onClick={onRecover} type="button">
-              {recovering ? 'Restoring secure links…' : 'Restore links for this rescue'}
+              {recovering ? 'Restoring secure links…' : 'Restore links for this food plan'}
             </button>
           )}
           {recoveryError && <p className="simple-error" role="alert">{recoveryError}</p>}
         </>
       )}
-      <small>Share links only with the intended participant. Each QR opens this rescue and portal; the link acts as a bearer credential. For phone scanning, this page must use a hostname the phone can reach.</small>
+      <small>Share these links only with the intended people. Each QR opens this food plan, and anyone with a link can view it. For phone scanning, this page must be reachable from the phone.</small>
     </div>
   )
 }
@@ -326,7 +326,7 @@ function ConsoleHeader({ job, reconnecting, onDemo }: { job: DemoJob; reconnecti
     <header className={`simple-header${working ? ' simple-header-working' : ''}`}>
       <a className="simple-brand" href="/" aria-label="SafiOps home"><BrandMark className="simple-brand-logo" /></a>
       {working && (
-        <div className="dual-progress" aria-label="Rescue progress">
+        <div className="dual-progress" aria-label="Food plan progress">
           <Journey job={job} />
           <IntakeStepper job={job} />
         </div>
@@ -354,7 +354,7 @@ function IntakeStepper({ job }: { job: DemoJob }) {
   ]
   const activeIndex = Math.min(states.findIndex((complete) => !complete), steps.length - 1)
   return (
-    <ol className="intake-stepper" aria-label="Intake progress">
+    <ol className="intake-stepper" aria-label="Food plan setup progress">
       {steps.map((label, index) => (
         <li className={states[index] ? 'complete' : index === activeIndex ? 'current' : ''} key={label}>
           <span aria-hidden="true">{states[index] ? '✓' : index + 1}</span>{label}
@@ -371,7 +371,7 @@ function Journey({ job }: { job: DemoJob }) {
   const accepted = job.events.some((event) => event.type === 'OFFER_ACCEPTED' || event.type === 'OFFER_PARTIALLY_ACCEPTED') || ['ACCEPTED', 'PICKED_UP'].includes(job.status)
   const current = delivered ? 3 : pickedUp ? 2 : accepted ? 1 : 0
   return (
-    <ol className="simple-journey" aria-label="Rescue progress">
+    <ol className="simple-journey" aria-label="Food plan progress">
       {labels.map((label, index) => (
         <li className={index < current ? 'complete' : index === current ? 'current' : ''} key={label}>
           <span aria-hidden="true">{index < current ? '✓' : index + 1}</span>
@@ -886,7 +886,7 @@ function StartView({ job }: { job: DemoJob }) {
           </button>
           <button className="simple-secondary" disabled={busy} onClick={() => void removeEvent(managerSelectedEvent)} type="button"><Trash2 size={16} />Delete saved menu</button>
           <button className="simple-primary" disabled={busy} onClick={() => void chooseEvent(managerSelectedEvent)} type="button">
-            {busy ? 'Opening chef intake…' : 'Open chef intake'}
+            {busy ? 'Opening food details…' : 'Open food details'}
           </button>
         </section>
       ) : !showNewEvent ? (
@@ -945,7 +945,7 @@ function StartView({ job }: { job: DemoJob }) {
       {!selectedEvent ? (
         <div className="simple-intake-title"><p className="simple-eyebrow">HALL MENU</p><h1>{eventsLoaded ? 'Choose this hall’s menu' : 'Loading hall menu…'}</h1></div>
       ) : (
-        <div className="simple-intake-title"><p className="simple-eyebrow">CHEF INTAKE · {selectedEvent.venue}</p><h1>Food left over?</h1><p>Add one to three photos or a short description.</p></div>
+        <div className="simple-intake-title"><p className="simple-eyebrow">FOOD DETAILS · {selectedEvent.venue}</p><h1>Food left over?</h1><p>Add one to three photos or a short description.</p></div>
       )}
       {!selectedEvent && events.length > 0 && (
         <div className="event-list">
@@ -962,7 +962,7 @@ function StartView({ job }: { job: DemoJob }) {
           <div className="end-of-service-choices" aria-label="End of service outcome">
             <p>End of service: what is left?</p>
             <button className="simple-secondary" disabled={pending || job.end_of_service_outcome === 'nothing_left'} onClick={() => void confirmNothingLeft()} type="button">Nothing left</button>
-            <button className="simple-primary photo-button" disabled={busy} onClick={() => { setPendingEndOutcome('some_left'); photoInput.current?.click() }} type="button"><Camera size={18} />{busy ? 'Checking…' : 'Photo intake'}</button>
+            <button className="simple-primary photo-button" disabled={busy} onClick={() => { setPendingEndOutcome('some_left'); photoInput.current?.click() }} type="button"><Camera size={18} />{busy ? 'Checking…' : 'Check food photo'}</button>
             <button className="simple-secondary" disabled={busy} onClick={() => { setPendingEndOutcome('not_sure'); photoInput.current?.click() }} type="button">Not sure — review photos</button>
           </div>
           <div className="voice-intake-panel">
@@ -1018,8 +1018,8 @@ function StartView({ job }: { job: DemoJob }) {
 
   const verifyView = step === 'check' && selectedEvent ? (
     <section className="simple-intake" aria-label="Verify food details">
-      <div className="simple-intake-title"><p className="simple-eyebrow">CHEF CONFIRMATION</p><h1>{looksRight ? 'Confirm food safety' : 'Review food details'}</h1><p>Check the combined photo suggestions, description, and selected dishes before the rescue starts.</p></div>
-      {analysis?.model.fallback && <p className="location-status" role="status">Demo fallback suggestions are not image recognition. Verify every dish yourself.</p>}
+      <div className="simple-intake-title"><p className="simple-eyebrow">KITCHEN CHECK</p><h1>{looksRight ? 'Confirm food safety' : 'Review food details'}</h1><p>Check the photo suggestions, description, and selected dishes before the food plan starts.</p></div>
+      {analysis?.model.fallback && <p className="location-status" role="status">Basic demo suggestions are not image recognition. Verify every dish yourself.</p>}
       {analysis && <div className="detected-food-list">
         {analysis.observations.filter((item) => item.detected).map((item) => (
           <div className="detected-food-item" key={item.menu_item}>
@@ -1058,7 +1058,7 @@ function StartView({ job }: { job: DemoJob }) {
         </>
       ) : (
         <>
-          <p className="safety-confirm-copy">These safety details are optional. Leave unknown details unchecked; the rescue record and partner acknowledgement will say they were not provided, and the agent will use the safety fallback instead of human-food pickup.</p>
+          <p className="safety-confirm-copy">These safety details are optional. Leave unknown details unchecked; the food plan and recipient notice will say they were not provided, and SafiOps will use the safe-disposal option instead of food pickup.</p>
           <div className="voice-safety-checks" aria-label="Food safety confirmations">
             <label><input checked={voiceUntouched} onChange={(event) => setVoiceUntouched(event.target.checked)} type="checkbox" />Food is untouched and has not been served</label>
             <label><input checked={voiceHandlingKnown} onChange={(event) => setVoiceHandlingKnown(event.target.checked)} type="checkbox" />Food handling history is known</label>
@@ -1074,7 +1074,7 @@ function StartView({ job }: { job: DemoJob }) {
 
   const quickRescueView = (
     <section className="quick-rescue-form">
-      <div className="simple-intake-title"><p className="simple-eyebrow">NO MENU REQUIRED</p><h1>Quick rescue</h1></div>
+      <div className="simple-intake-title"><p className="simple-eyebrow">NO MENU REQUIRED</p><h1>Quick food plan</h1></div>
       <div className="quick-rescue-fields">
         <label>Event and venue<input required value={quickDetails.eventName} onChange={(e) => setQuickDetails({ ...quickDetails, eventName: e.target.value })} /></label>
         <label>PIC contact<input required value={quickDetails.contact} onChange={(e) => setQuickDetails({ ...quickDetails, contact: e.target.value })} /></label>
@@ -1102,7 +1102,7 @@ function StartView({ job }: { job: DemoJob }) {
         <label><input checked={quickDetails.untouched} onChange={(e) => setQuickDetails({ ...quickDetails, untouched: e.target.checked })} type="checkbox" />Untouched and never served</label>
         <label><input checked={quickDetails.handlingKnown} onChange={(e) => setQuickDetails({ ...quickDetails, handlingKnown: e.target.checked })} type="checkbox" />Handling and temperature history known</label>
       </div>
-      <button className="simple-primary" disabled={pending || busy} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />Start rescue ladder</button>
+      <button className="simple-primary" disabled={pending || busy} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />Start food plan</button>
       {formError && <p className="simple-error" role="alert">{formError}</p>}
     </section>
   )
@@ -1159,24 +1159,24 @@ function ProcessLadder({ job }: { job: DemoJob }) {
   const compostDone = has(['COMPOST_CONFIRMED'])
   const humanStarted = has(['ESCALATED', 'HUMAN_TAKEOVER'])
   const humanDone = job.status === 'HUMAN_TAKEOVER' || has(['HUMAN_TAKEOVER'])
-  const currentLabel = humanStarted && !humanDone ? '8 Person'
-    : compostStarted && !compostDone ? 'Compost'
+  const currentLabel = humanStarted && !humanDone ? 'Person review'
+    : compostStarted && !compostDone ? 'Organic waste'
       : ['ACCEPTED', 'PICKED_UP'].includes(job.status) && !pickupDone ? 'Pickup'
         : job.status === 'OFFERING' && job.current_tier === 2 ? 'Charity'
           : job.status === 'OFFERING' ? 'Food Bank'
-            : !chefDone ? 'Chef'
-              : !sealed ? '9 Hotel' : ''
+            : !chefDone ? 'Kitchen'
+            : !sealed ? 'Hotel record' : ''
 
   const stages = [
     { label: 'Event', detail: job.event_name ? `${job.event_name} is the active event` : 'Event menu saved and selected', done: Boolean(job.event_id || job.event_name), declined: false, skipped: false, doneLabel: 'Menu' },
-    { label: 'Heads-up', detail: job.heads_up_sent ? 'Estimate sent to Food Bank' : 'No heads-up was sent for this scenario', done: Boolean(job.heads_up_sent), declined: false, skipped: !job.heads_up_sent && (chefDone || noSurplus), doneLabel: 'Done' },
-    { label: 'Chef', detail: noSurplus ? 'No surplus remained' : chefDone ? `${job.estimated_weight_kg} kg confirmed` : 'End-of-service check pending', done: chefDone, declined: false, skipped: false, doneLabel: noSurplus ? 'None' : `${job.estimated_weight_kg}kg` },
+    { label: 'Early notice', detail: job.heads_up_sent ? 'Estimate sent to Food Bank' : 'No early notice was sent for this demo', done: Boolean(job.heads_up_sent), declined: false, skipped: !job.heads_up_sent && (chefDone || noSurplus), doneLabel: 'Done' },
+    { label: 'Kitchen', detail: noSurplus ? 'No extra food remained' : chefDone ? `${job.estimated_weight_kg} kg confirmed` : 'End-of-service check pending', done: chefDone, declined: false, skipped: false, doneLabel: noSurplus ? 'None' : `${job.estimated_weight_kg}kg` },
     { label: 'Food Bank', detail: foodBank === 'accepted' ? 'Food Bank accepted' : foodBank === 'declined' ? 'Food Bank declined' : 'First recipient rung', done: foodBank === 'accepted', declined: foodBank === 'declined', skipped: noSurplus, doneLabel: 'Done' },
     { label: 'Charity', detail: charity === 'accepted' ? 'Charity accepted' : charity === 'declined' ? 'Charity declined' : 'Used when Food Bank cannot take it', done: charity === 'accepted', declined: charity === 'declined', skipped: noSurplus || (foodBank === 'accepted' && charity === 'none' && !compostStarted), doneLabel: 'Done' },
     { label: 'Pickup', detail: pickupDone ? 'Handover complete' : 'After a recipient accepts', done: pickupDone, declined: false, skipped: noSurplus || (compostStarted && !pickupDone), doneLabel: 'Done' },
-    { label: 'Compost', detail: compostDone ? 'Collection confirmed' : compostStarted ? 'Scheduled compost booking' : 'Last resort for this scenario', done: compostDone, declined: false, skipped: (pickupDone || noSurplus) && !compostStarted, doneLabel: 'Done' },
-    { label: '8 Person', detail: humanDone ? 'Human takeover recorded' : humanStarted ? 'Alert raised; takeover available' : 'Only if this scenario needs a person', done: humanDone, declined: false, skipped: (sealed || pickupDone || compostDone) && !humanStarted, doneLabel: 'Done' },
-    { label: '9 Hotel', detail: sealed ? 'Record sealed' : 'Sealed when this route completes', done: sealed, declined: false, skipped: false, doneLabel: 'Done' },
+    { label: 'Organic waste', detail: compostDone ? 'Collection confirmed' : compostStarted ? 'Collection booking scheduled' : 'Used when donation is not possible', done: compostDone, declined: false, skipped: (pickupDone || noSurplus) && !compostStarted, doneLabel: 'Done' },
+    { label: 'Person review', detail: humanDone ? 'Person review recorded' : humanStarted ? 'A person was alerted to take over' : 'Only needed when the plan requires a person', done: humanDone, declined: false, skipped: (sealed || pickupDone || compostDone) && !humanStarted, doneLabel: 'Done' },
+    { label: 'Hotel record', detail: sealed ? 'Record saved and sealed' : 'Saved when this plan completes', done: sealed, declined: false, skipped: false, doneLabel: 'Done' },
   ]
 
   return (
@@ -1189,7 +1189,7 @@ function ProcessLadder({ job }: { job: DemoJob }) {
           return (
             <li className={`process-ladder-step process-${state}`} key={stage.label} title={stage.detail}>
               <span aria-hidden="true" className="process-marker">
-                {state === 'done' ? <Check size={10} strokeWidth={2.75} /> : state === 'declined' ? <X size={9} strokeWidth={2.75} /> : state === 'skipped' ? '−' : state === 'current' && stage.label === '8 Person' ? '!' : index + 1}
+                {state === 'done' ? <Check size={10} strokeWidth={2.75} /> : state === 'declined' ? <X size={9} strokeWidth={2.75} /> : state === 'skipped' ? '−' : state === 'current' && stage.label === 'Person review' ? '!' : index + 1}
               </span>
               <span className="process-step-name">
                 {stage.label.startsWith('8 ') || stage.label.startsWith('9 ')
@@ -1250,7 +1250,7 @@ function DetailsDrawer({ job, onClose }: { job: DemoJob; onClose: () => void }) 
                   <li key={`${event.id}-${event.seq}`}>
                     <time dateTime={event.ts}>{new Date(event.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
                     <span>{event.summary}</span>
-                    {event.simulated && <small className="simple-simulated">SIMULATED</small>}
+                    {event.simulated && <small className="simple-simulated">DEMO</small>}
                   </li>
                 ))}
               </ol>
@@ -1352,7 +1352,7 @@ function AgentDecisionTrace({ event }: { event: JobEvent }) {
         {event.payload.prompt_tokens != null && ` · ${display(event.payload.prompt_tokens)} prompt tokens`}
         {event.payload.output_tokens != null && ` · ${display(event.payload.output_tokens)} output tokens`}
         {event.payload.cached === true ? ' · cached' : ''}
-        {fallback ? ' · deterministic fallback' : ''}
+        {fallback ? ' · fixed-rule backup' : ''}
       </small>
     )}
   </article>
@@ -1559,19 +1559,19 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
     && !job.events.some((event) => event.type === 'WINDOW_EXPIRED_DECISION')
   const finalStepLabel = job.status === 'WINDOW_EXPIRED' ? 'Decision'
     : job.status === 'HUMAN_TAKEOVER' ? 'Human review'
-      : compostPath ? 'Compost'
+      : compostPath ? 'Organic waste'
         : delivered ? 'Record'
           : job.status === 'PICKED_UP' ? 'Delivery' : 'Handover'
   const agentStatusSteps = [
-    { label: 'Intake', icon: ClipboardCheck, done: intakeComplete, current: job.status === 'DRAFT', detail: intakeComplete ? 'Food details were confirmed.' : 'Confirm the surplus food details.' },
-    { label: 'Safety', icon: ShieldAlert, done: safetyChecked, current: intakeComplete && !safetyChecked, detail: safetyChecked ? 'The food safety window was calculated.' : 'Calculate the safe pickup window.' },
+    { label: 'Food details', icon: ClipboardCheck, done: intakeComplete, current: job.status === 'DRAFT', detail: intakeComplete ? 'Food details were confirmed.' : 'Confirm the extra-food details.' },
+    { label: 'Safe time', icon: ShieldAlert, done: safetyChecked, current: intakeComplete && !safetyChecked, detail: safetyChecked ? 'The safe collection time was calculated.' : 'Calculate the safe pickup time.' },
     {
-      label: 'Partner',
+      label: 'Recipient',
       icon: Users,
       done: partnerAccepted,
       current: intakeComplete && safetyChecked && !partnerAccepted && !compostPath && !['WINDOW_EXPIRED', 'HUMAN_TAKEOVER', 'SEALED'].includes(job.status),
       skipped: compostPath || ['WINDOW_EXPIRED', 'HUMAN_TAKEOVER', 'SEALED'].includes(job.status),
-      detail: partnerAccepted ? 'A recipient accepted the offer.' : compostPath ? 'Human-food donation was stopped; compost is the active route.' : offerSent ? 'Waiting for the current partner to respond.' : 'Find an eligible food bank or charity.',
+      detail: partnerAccepted ? 'A recipient accepted the offer.' : compostPath ? 'Donation for people stopped; organic-waste collection is the active option.' : offerSent ? 'Waiting for the current food bank or charity to respond.' : 'Find an eligible food bank or charity.',
     },
     {
       label: 'Pickup',
@@ -1579,7 +1579,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
       done: pickupStarted,
       current: job.status === 'ACCEPTED' && partnerAccepted,
       skipped: compostPath || ['WINDOW_EXPIRED', 'HUMAN_TAKEOVER', 'SEALED'].includes(job.status),
-      detail: pickupStarted ? 'Pickup or collection is underway.' : job.status === 'ACCEPTED' ? 'Arrange collection with the accepted partner.' : 'Pickup follows partner acceptance.',
+      detail: pickupStarted ? 'Pickup or collection is underway.' : job.status === 'ACCEPTED' ? 'Arrange collection with the recipient.' : 'Pickup follows an accepted offer.',
     },
     {
       label: finalStepLabel,
@@ -1587,7 +1587,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
       done: rescueFinished || delivered || compostConfirmed,
       current: ['PICKED_UP', 'COMPOST_REQUESTED', 'WINDOW_EXPIRED', 'HUMAN_TAKEOVER'].includes(job.status),
       skipped: rescueFinished && !delivered && !compostConfirmed,
-      detail: delivered ? 'Delivery is confirmed.' : compostRequested ? 'Compost collection is requested.' : expiredDecisionPending ? 'Choose compost collection or close this rescue.' : humanEscalated ? 'A person is handling this rescue.' : 'Complete the handover and save the outcome.',
+      detail: delivered ? 'Delivery is confirmed.' : compostRequested ? 'Organic-waste collection is requested.' : expiredDecisionPending ? 'Choose collection or close this food plan.' : humanEscalated ? 'A person is handling this food plan.' : 'Complete the handover and save the outcome.',
     },
   ]
 
@@ -1602,7 +1602,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
     if (event.type === 'RESCUE_PLAN_CANCELLED') return 'Cancelled'
     if (event.type === 'WINDOW_EXPIRED' || event.type === 'WINDOW_EXPIRED_DECISION') return 'Expired'
     if (event.type === 'RESCUE_CLOSED') return 'Closed'
-    if (event.type === 'COMPOST_REQUESTED' || event.type === 'COMPOST_CONFIRMED') return 'Compost'
+    if (event.type === 'COMPOST_REQUESTED' || event.type === 'COMPOST_CONFIRMED') return 'Organic waste'
     if (event.type === 'ESCALATED' || event.type === 'HUMAN_TAKEOVER') return 'Human'
     if (event.type === 'SAFETY_DETAILS_NOT_PROVIDED') return 'Safety details'
     if (event.type === 'JUDGEMENT_SURPRISE_UPDATE') {
@@ -1693,7 +1693,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
           <a aria-label={`Open destination map for ${destinationLocationLabel}`} className="route-destination" href={`https://maps.google.com/?q=${encodeURIComponent(destinationLocation)}`} rel="noreferrer" target="_blank" title={destinationLocationLabel}><MapPin size={14} /></a>
         </div>
 
-        <ol className="partner-status-list" aria-label="Partner status">
+        <ol className="partner-status-list" aria-label="Food bank and service status">
           {externalTracking.length ? [...externalTracking].reverse().map((item) => {
             const Icon = item.service === 'compost' ? Recycle : item.service === 'logistics' ? Truck : item.service === 'charity' ? HeartHandshake : Landmark
             const scheduled = item.scheduled_at ? new Date(item.scheduled_at) : null
@@ -1729,7 +1729,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
         </ol>
         <section className="activity-log-wrapper" aria-label="Recent rescue activity">
           <strong>Recent activity</strong>
-          <ol aria-label="Rescue plan history" className="rescue-plan-history">
+          <ol aria-label="Food plan history" className="rescue-plan-history">
             {history.map((event) => (
               <li key={`${event.id}-${event.seq}`} title={String(event.payload.message ?? event.payload.reason ?? event.summary)}>
                 <span aria-hidden="true" className={`activity-marker marker-${activityLabel(event).toLowerCase()}`}>
@@ -1783,14 +1783,14 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                   ? <><span className="desktop-ticket-label">Compost scheduled</span><span className="mobile-ticket-label">Compost Code:</span></>
                   : handoverReady
                     ? <><span className="desktop-ticket-label">Pickup code</span><span className="mobile-ticket-label">Pickup code</span></>
-                    : 'Rescue status'}
+                    : 'Food plan status'}
               </span>
               {compostRequested && compostCredential?.code
                 ? <strong className="ticket-code">{compostCredential.code}</strong>
                 : compostRequested ? <p className="ticket-code-loading" role="status">{compostCredential?.error || 'Loading…'}</p> : null}
               {!compostRequested && (
                 <p className="ticket-summary">
-                  <strong>Now:</strong> {isTakingOver ? 'A person has taken over this rescue.' : latest?.summary ?? 'Finding a safe home for this food.'}
+                  <strong>Now:</strong> {isTakingOver ? 'A person has taken over this food plan.' : latest?.summary ?? 'Finding a safe home for this food.'}
                 </p>
               )}
               {compostRequested && job.compost_scheduled_at && (
@@ -1828,11 +1828,11 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
         <ConsoleSurpriseUpdatePanel batchId={job.batch_id} onErrorChange={onAgentError} />
         <section className="agent-action-list" aria-label="What the agent is doing">
           <div className="agent-status-heading">
-            <button aria-label="Open full rescue details" className="agent-status-title" onClick={() => setDrawerOpen(true)} type="button">
+            <button aria-label="Open full food plan details" className="agent-status-title" onClick={() => setDrawerOpen(true)} type="button">
               <h2><Users size={15} aria-hidden="true" />What the agent is doing</h2>
             </button>
           </div>
-          <ol aria-label="Rescue steps" className="agent-status-steps">
+          <ol aria-label="Food plan steps" className="agent-status-steps">
             {agentStatusSteps.map(({ label, icon: Icon, done, current, skipped, detail }) => {
               const state = done ? 'done' : skipped ? 'skipped' : current ? 'current' : 'waiting'
               return (
@@ -1868,15 +1868,15 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                 <h2 id="dashboard-dialog-title">Safety time is over</h2>
                 {safetyWindowClosedAtIntake ? (
                   <>
-                    <p>The event start time recorded by the agent was {safetyWindowReferenceLabel}. Its safe food window was already closed when this rescue began, so donation is unavailable and only compost collection can proceed.</p>
+                    <p>The event start time recorded by SafiOps was {safetyWindowReferenceLabel}. Its safe food window had already closed when this plan began, so donation is unavailable and only organic-waste collection can proceed.</p>
                     <button className="simple-primary" onClick={() => setClosedWindowAcknowledged(true)} type="button">I understand — view dashboard</button>
                   </>
                 ) : (
                   <>
-                    <p>This food can no longer be donated for people to eat. Should I request compost collection, or close this rescue?</p>
+                    <p>This food can no longer be donated for people to eat. Should I request organic-waste collection, or close this food plan?</p>
                     <div className="dashboard-dialog-actions">
-                      <button className="simple-primary" disabled={pending} onClick={() => void decideExpiredWindow(true)} type="button">Request compost</button>
-                      <button className="simple-secondary" disabled={pending} onClick={() => void decideExpiredWindow(false)} type="button">Close rescue</button>
+                      <button className="simple-primary" disabled={pending} onClick={() => void decideExpiredWindow(true)} type="button">Request collection</button>
+                      <button className="simple-secondary" disabled={pending} onClick={() => void decideExpiredWindow(false)} type="button">Close food plan</button>
                     </div>
                   </>
                 )}
@@ -1969,7 +1969,7 @@ function ConsoleSurpriseUpdatePanel({
       setCancellationReason('')
       setReplyPopup(result.reply)
     } catch (cause) {
-      onErrorChange(cause instanceof Error ? cause.message : 'The rescue could not be cancelled.')
+      onErrorChange(cause instanceof Error ? cause.message : 'The food plan could not be cancelled.')
     } finally {
       setPending(false)
     }
@@ -1977,20 +1977,20 @@ function ConsoleSurpriseUpdatePanel({
 
   return (
     <>
-    <section className="console-surprise-details" aria-label="Rescue agent conversation">
-      <h2><ClipboardCheck size={15} aria-hidden="true" />Ask the rescue agent</h2>
+    <section className="console-surprise-details" aria-label="SafiOps conversation">
+      <h2><ClipboardCheck size={15} aria-hidden="true" />Ask SafiOps</h2>
       <form className="console-surprise-form" onSubmit={(e) => void submit(e)}>
-        <label className="sr-only" htmlFor="surprise-update">Ask about this rescue or SafiOps, or report an operational update</label>
-        <input id="surprise-update" maxLength={1200} required value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask about this rescue or SafiOps, or report an update…" />
-        <button className="simple-secondary" disabled={pending || !text.trim()} type="submit">{pending ? 'Checking rescue…' : 'Ask Agent'}</button>
+        <label className="sr-only" htmlFor="surprise-update">Ask about this food plan or SafiOps, or report an update</label>
+        <input id="surprise-update" maxLength={1200} required value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask about this food plan or SafiOps, or report an update…" />
+        <button className="simple-secondary" disabled={pending || !text.trim()} type="submit">{pending ? 'Checking your message…' : 'Ask SafiOps'}</button>
       </form>
     </section>
     {replyPopup && (
       <div className="agent-reply-backdrop" onMouseDown={(event) => {
         if (event.target === event.currentTarget) setReplyPopup('')
       }}>
-        <section aria-label="Rescue agent answer" aria-modal="true" className="agent-reply-dialog" role="dialog" tabIndex={-1}>
-          <h2>Rescue agent</h2>
+        <section aria-label="SafiOps answer" aria-modal="true" className="agent-reply-dialog" role="dialog" tabIndex={-1}>
+          <h2>SafiOps</h2>
           <AgentMessage text={replyPopup} />
           <button autoFocus className="simple-primary" onClick={() => setReplyPopup('')} type="button">Close</button>
         </section>
@@ -1998,12 +1998,12 @@ function ConsoleSurpriseUpdatePanel({
     )}
     {cancellationReason && (
       <div className="agent-reply-backdrop">
-        <section aria-label="Confirm rescue cancellation" aria-modal="true" className="agent-reply-dialog" role="dialog">
-          <h2>Cancel this rescue?</h2>
+        <section aria-label="Confirm food plan cancellation" aria-modal="true" className="agent-reply-dialog" role="dialog">
+          <h2>Cancel this food plan?</h2>
           <p><strong>Reason provided:</strong> {cancellationReason}</p>
-          <p>Confirming closes the rescue and notifies the simulated recipient and any active collection service. This cannot be undone.</p>
+          <p>Confirming closes the food plan and notifies the demo recipient and any active collection service. This cannot be undone.</p>
           <div className="agent-confirm-actions">
-            <button className="simple-secondary" disabled={pending} onClick={() => setCancellationReason('')} type="button">Keep rescue active</button>
+            <button className="simple-secondary" disabled={pending} onClick={() => setCancellationReason('')} type="button">Keep food plan active</button>
             <button className="simple-primary" disabled={pending} onClick={() => void confirmCancellation()} type="button">{pending ? 'Cancelling…' : 'Confirm cancellation'}</button>
           </div>
         </section>
@@ -2024,17 +2024,17 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
         <p className="simple-eyebrow">DONE</p>
         <h1>
           {delivered ? `${job.estimated_weight_kg} kg reached people tonight`
-            : outcome === 'compost' ? 'Composted. No safe home was found in time. Record saved.'
-              : outcome === 'closed' ? 'Rescue closed. No compost collection was requested.'
-              : outcome === 'cancelled' ? 'Rescue cancelled. The reason and service notifications are recorded.'
-              : outcome === 'no_surplus' ? 'No surplus remained.'
-                : 'A person stepped in to handle this rescue.'}
+            : outcome === 'compost' ? 'Organic-waste collection is complete. No safe recipient was found in time. Activity record saved.'
+              : outcome === 'closed' ? 'Food plan closed. No organic-waste collection was requested.'
+              : outcome === 'cancelled' ? 'Food plan cancelled. The reason and service updates are recorded.'
+              : outcome === 'no_surplus' ? 'No extra food remained.'
+                : 'A person took over this food plan.'}
         </h1>
         {outcome === 'no_surplus' && (
           <p role="status">
             {noSurplusAcknowledged
-              ? `The Food Bank was notified that ${job.event_name || 'this event'} had no surplus. The simulated standby slot was released.`
-              : 'No surplus was recorded. Food Bank notification status is unavailable.'}
+              ? `The Food Bank was notified that ${job.event_name || 'this event'} had no extra food. The demo standby slot was released.`
+              : 'No extra food was recorded. Food Bank notice status is unavailable.'}
           </p>
         )}
         {delivered && <p className="done-meals">estimate: about {Math.round(job.estimated_weight_kg / 0.4)} meals</p>}
@@ -2053,11 +2053,11 @@ function DoneView({ job, onStartAnother }: { job: DemoJob; onStartAnother: () =>
 
 export function ConsolePage() {
   const { job, loading, error, reconnecting, refresh } = useJobSync()
-  if (loading) return <main className="state-screen" aria-live="polite">Loading the rescue…</main>
+  if (loading) return <main className="state-screen" aria-live="polite">Loading the food plan…</main>
   if (!job) {
     return (
       <main className="state-screen" aria-live="polite">
-        <span role="alert">{error || (reconnecting ? 'Reconnecting to the rescue…' : 'No active rescue job.')}</span>
+        <span role="alert">{error || (reconnecting ? 'Reconnecting to the food plan…' : 'No active food plan.')}</span>
         <button className="simple-primary" onClick={() => void refresh()} type="button">Retry</button>
       </main>
     )
@@ -2071,7 +2071,7 @@ function ConsoleReady({ job, reconnecting, error }: { job: DemoJob; reconnecting
   const [dashboardError, setDashboardError] = useState('')
   const state = getConsoleState(job)
   const startAnother = async () => {
-    if (!window.confirm('Start a new rescue job?')) return
+    if (!window.confirm('Start a new food plan?')) return
     try {
       const nextJob = await createDemoJob()
       setSessionDemoJobId(nextJob.batch_id)

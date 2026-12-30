@@ -138,7 +138,7 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
     }
     try {
       const record = await submitPortalRequest(config.id, { ...payload, batch_id: job.batch_id }, job.batch_id)
-      setSuccess(`Simulation record ${record.id} was created with status ${record.status}.`)
+      setSuccess(`Demo request ${record.id} was saved with status ${record.status}.`)
       await refreshRecords()
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not submit this simulation request.')
@@ -155,11 +155,11 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
           <h1>{config.name}</h1>
           <p className="subtitle">{config.description}</p>
         </div>
-        <StatusPill tone="simulated">SIMULATED SERVICE</StatusPill>
+        <StatusPill tone="simulated">DEMO SERVICE</StatusPill>
       </div>
 
       <div className="service-banner">
-        <strong>Simulation boundary:</strong> {config.notice}
+        <strong>Demo notice:</strong> {config.notice}
       </div>
 
       <div className="grid two" style={{ marginTop: 16, alignItems: 'start' }}>
@@ -167,7 +167,7 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
           <div className="panel-head">
             <div>
               <h2>{config.category}</h2>
-              <p className="panel-description">Use the form to exercise this adapter independently.</p>
+              <p className="panel-description">Use this form to try a service request.</p>
             </div>
           </div>
           <form onSubmit={handleSubmit}>
@@ -197,13 +197,13 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h2>Simulation history</h2>
-              <p className="panel-description">Recent locally recorded requests to this mock portal.</p>
+              <h2>Request history</h2>
+              <p className="panel-description">Recent requests saved in this demo.</p>
             </div>
             <StatusPill tone="neutral">{`${records.length} RECORDS`}</StatusPill>
           </div>
-          {loading ? <div className="empty-state">Loading simulation records...</div> : records.length === 0 ? (
-            <div className="empty-state">No requests yet. Submit the form to create the first simulated record.</div>
+          {loading ? <div className="empty-state">Loading requests...</div> : records.length === 0 ? (
+            <div className="empty-state">No requests yet. Submit the form to add one.</div>
           ) : (
             <div className="record-list">
               {records.map((record) => (
@@ -214,7 +214,7 @@ export function ServicePortal({ config }: { config: PortalConfig }) {
                     <span>{record.id} · {formatTime(record.created_at)}</span>
                     <span>{Object.entries(record.payload).slice(0, 3).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`).join(' · ')}</span>
                   </div>
-                  <StatusPill tone="simulated">SIMULATED</StatusPill>
+                  <StatusPill tone="simulated">DEMO</StatusPill>
                 </article>
               ))}
             </div>

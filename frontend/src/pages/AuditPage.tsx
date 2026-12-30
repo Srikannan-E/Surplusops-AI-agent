@@ -49,10 +49,10 @@ export function AuditPage() {
   if (!session.intake_confirmed) {
     return (
       <section className="panel empty-workflow">
-        <div className="eyebrow">07 / Audit and dashboard</div>
-        <h1>Start a batch to build its audit package</h1>
-        <p className="subtitle">The dashboard summarizes event records for one rescue batch.</p>
-        <Link className="button" to="/chef">Go to chef intake</Link>
+        <div className="eyebrow">07 / Activity record</div>
+        <h1>Enter food details to start a record</h1>
+        <p className="subtitle">This page lists updates and estimates for one food request.</p>
+        <Link className="button" to="/chef">Enter food details</Link>
       </section>
     )
   }
@@ -61,30 +61,30 @@ export function AuditPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">07 / Audit and dashboard</div>
-          <h1>Tamper-evident audit package</h1>
-          <p className="subtitle">Event-level evidence and clearly labelled estimates for batch {session.batch_id}.</p>
+          <div className="eyebrow">07 / Activity record</div>
+          <h1>Food request activity record</h1>
+          <p className="subtitle">Updates and clearly labelled estimates for request {session.batch_id}.</p>
         </div>
-        {audit && <StatusPill tone={audit.hash_chain_verified ? 'success' : 'blocked'}>{audit.hash_chain_verified ? 'HASH CHAIN VERIFIED' : 'HASH CHECK FAILED'}</StatusPill>}
+        {audit && <StatusPill tone={audit.hash_chain_verified ? 'success' : 'blocked'}>{audit.hash_chain_verified ? 'RECORD CHECK PASSED' : 'RECORD CHECK FAILED'}</StatusPill>}
       </div>
 
       <div className="notice" style={{ marginBottom: 16 }}>
         <span aria-hidden="true">!</span>
-        <span>These values are estimates, not measured impact. Meal and CO2e conversion factors below are illustrative placeholders and must be replaced with sourced factors before reporting externally.</span>
+        <span>These figures are estimates, not measured impact. Meal and greenhouse-gas factors are examples and need verified sources before external reporting.</span>
       </div>
 
       <div className="grid three" style={{ marginBottom: 16 }}>
-        <div className="metric-card"><div className="metric-label">Surplus weight · estimate</div><div className="metric-value">{loading ? '...' : `${audit?.total_weight_kg ?? 0} kg`}</div></div>
+        <div className="metric-card"><div className="metric-label">Extra-food weight · estimate</div><div className="metric-value">{loading ? '...' : `${audit?.total_weight_kg ?? 0} kg`}</div></div>
         <div className="metric-card"><div className="metric-label">Meals · estimate</div><div className="metric-value">{loading ? '...' : audit?.estimated_meals ?? 0}</div></div>
-        <div className="metric-card"><div className="metric-label">CO2e · estimate</div><div className="metric-value">{loading ? '...' : `${audit?.estimated_co2e_kg ?? 0} kg`}</div></div>
+        <div className="metric-card"><div className="metric-label">Greenhouse-gas impact · estimate</div><div className="metric-value">{loading ? '...' : `${audit?.estimated_co2e_kg ?? 0} kg CO₂e`}</div></div>
       </div>
 
       {audit && (
         <div className="grid two" style={{ alignItems: 'start' }}>
           <section className="panel">
             <div className="panel-head">
-              <div><h2>Hash-chained event log</h2><p className="panel-description">Each event hash includes the previous event hash for this batch.</p></div>
-              <StatusPill tone={audit.hash_chain_verified ? 'success' : 'blocked'}>{`${audit.events.length} EVENTS`}</StatusPill>
+              <div><h2>Activity history</h2><p className="panel-description">Each update is linked to the one before it so changes can be checked.</p></div>
+              <StatusPill tone={audit.hash_chain_verified ? 'success' : 'blocked'}>{`${audit.events.length} UPDATES`}</StatusPill>
             </div>
             {audit.events.length === 0 ? <div className="empty-state">No events recorded yet for this batch.</div> : (
               <div className="trace-list">
@@ -94,24 +94,24 @@ export function AuditPage() {
                     <div className="trace-copy">
                       <strong>{event.event_type.replaceAll('_', ' ')}</strong>
                       <span>{event.summary}</span>
-                      <span className="small-mono">{event.status} · SHA-256 {shortHash(event.event_hash)}</span>
+                      <span className="small-mono">{event.status.replaceAll('_', ' ')} · Record check {shortHash(event.event_hash)}</span>
                     </div>
                     <span className="trace-time">{new Date(event.created_at).toLocaleTimeString()}</span>
                   </article>
                 ))}
               </div>
             )}
-            <div className="hash-head">Chain head: <code>{shortHash(audit.head_hash)}</code></div>
+            <div className="hash-head">Latest record check: <code>{shortHash(audit.head_hash)}</code></div>
           </section>
 
           <section className="panel">
-            <div className="panel-head"><div><h2>Impact summary</h2><p className="panel-description">Batch evidence and calculation assumptions.</p></div></div>
+            <div className="panel-head"><div><h2>Estimated impact</h2><p className="panel-description">Food details and calculation assumptions.</p></div></div>
             <div className="food-offer compact">
               <div><span>Venue</span><strong>{session.venue_name}</strong></div>
               <div><span>Menu items</span><strong>{session.selected_dishes.join(', ')}</strong></div>
               <div><span>Photo</span><strong>{session.photo_name || 'Recorded in browser session'}</strong></div>
               <div><span>Meal estimate factor</span><strong>{`${audit.meal_estimate_assumption_kg} kg per meal`}</strong></div>
-              <div><span>CO2e estimate factor</span><strong>{`${audit.co2e_estimate_factor_kg_per_kg} kg CO2e / kg surplus`}</strong></div>
+              <div><span>Greenhouse-gas estimate factor</span><strong>{`${audit.co2e_estimate_factor_kg_per_kg} kg CO₂e / kg extra food`}</strong></div>
               <div><span>Estimate basis</span><strong>{audit.estimate_notice}</strong></div>
             </div>
             <div className="button-row">
@@ -119,10 +119,10 @@ export function AuditPage() {
                 session.batch_id,
                 `/api/demo/audit/${encodeURIComponent(session.batch_id)}/pdf`,
                 `audit-${session.batch_id}.pdf`,
-              ).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not download the audit PDF.'))} type="button">Download audit PDF</button>
-              <button className="button secondary" onClick={() => void refresh()} type="button">Refresh audit</button>
+              ).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not download the activity record PDF.'))} type="button">Download activity record</button>
+              <button className="button secondary" onClick={() => void refresh()} type="button">Refresh record</button>
             </div>
-            <p className="footer-note">The PDF is a demo evidence package, not a certificate, official submission, or proof of regulatory compliance.</p>
+            <p className="footer-note">This PDF is a demo record, not a certificate, official submission, or proof of regulatory compliance.</p>
           </section>
         </div>
       )}

@@ -11,16 +11,16 @@ function statusForStep(
 ) {
   const types = events.map((event) => event.event_type)
   if (kind === 'policy') {
-    if (types.includes('DETERMINISTIC_SAFETY_GATE')) return 'RECORDED'
-    if (types.includes('CHEF_INTAKE_CONFIRMED')) return 'AWAITING POLICY'
+    if (types.includes('DETERMINISTIC_SAFETY_GATE')) return 'CHECKED'
+    if (types.includes('CHEF_INTAKE_CONFIRMED')) return 'IN REVIEW'
   }
-  if (kind === 'recipient' && types.some((type) => type.includes('OFFER'))) return 'OFFERED'
-  if (kind === 'dispatch' && types.includes('RESCUE_PLAN_COMPLETE')) return 'DISPATCHED'
-  if (kind === 'dispatch' && types.includes('RESCUE_REVOKED')) return 'REVOKED / COMPOST'
-  if (kind === 'dispatch' && types.includes('SAFE_DISPOSAL_FALLBACK')) return 'COMPOST FALLBACK'
-  if (kind === 'handover' && types.includes('HANDOVER_CONFIRMED')) return 'FINAL / LOCKED'
-  if (kind === 'handover' && types.includes('DRIVER_PICKUP_CONFIRMED')) return 'IN CUSTODY'
-  return 'PENDING'
+  if (kind === 'recipient' && types.some((type) => type.includes('OFFER'))) return 'OFFER SENT'
+  if (kind === 'dispatch' && types.includes('RESCUE_PLAN_COMPLETE')) return 'COLLECTION SET'
+  if (kind === 'dispatch' && types.includes('RESCUE_REVOKED')) return 'STOPPED · WASTE PICKUP'
+  if (kind === 'dispatch' && types.includes('SAFE_DISPOSAL_FALLBACK')) return 'WASTE PICKUP'
+  if (kind === 'handover' && types.includes('HANDOVER_CONFIRMED')) return 'DELIVERED'
+  if (kind === 'handover' && types.includes('DRIVER_PICKUP_CONFIRMED')) return 'PICKED UP'
+  return 'WAITING'
 }
 
 export function DashboardPage() {
@@ -43,7 +43,7 @@ export function DashboardPage() {
         }
       } catch (requestError) {
         if (active) {
-          setError(requestError instanceof Error ? requestError.message : 'Could not load workflow events.')
+          setError(requestError instanceof Error ? requestError.message : 'Could not load plan updates.')
         }
       }
     }
@@ -83,58 +83,58 @@ export function DashboardPage() {
     setRevoking(true)
     setError('')
     try {
-      const result = await revokeRescue(session.batch_id, 'Human operator revoked authorization; route to compost.')
+      const result = await revokeRescue(session.batch_id, 'A manager stopped the food donation plan and chose organic-waste pickup.')
       saveDemoSession({ ...session, rescue_result: result })
       setConfirmRevoke(false)
-      setRevokeMessage('Rescue authorization revoked. A simulated compost fallback was recorded; driver pickup is blocked.')
+      setRevokeMessage('The food donation plan was stopped. Demo organic-waste pickup was recorded; driver pickup is blocked.')
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not revoke the rescue.')
+      setError(requestError instanceof Error ? requestError.message : 'Could not stop the food donation plan.')
     } finally {
       setRevoking(false)
     }
   }
 
   const steps = [
-    { title: 'Human intake + policy gate', kind: 'policy' as const, detail: 'PIC confirmation, safe-window rule, deterministic policy' },
-    { title: 'Recipient offer ladder', kind: 'recipient' as const, detail: 'Accept / decline, then simulated community recipient' },
-    { title: 'Dispatch or compost fallback', kind: 'dispatch' as const, detail: 'Mock logistics request or safe-disposal adapter' },
-    { title: 'Custody handover', kind: 'handover' as const, detail: 'Driver temperature, QR pickup, recipient PIN final lock' },
+    { title: 'Confirm food details', kind: 'policy' as const, detail: 'Person in charge confirms the food and timing' },
+    { title: 'Ask food bank or charity', kind: 'recipient' as const, detail: 'If one cannot accept, try the next option' },
+    { title: 'Arrange collection', kind: 'dispatch' as const, detail: 'Demo driver or organic-waste pickup' },
+    { title: 'Confirm pickup and delivery', kind: 'handover' as const, detail: 'Record temperature and one-time codes' },
   ]
 
   return (
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">SafiOps / Agent command centre</div>
-          <h1>Rescue orchestration</h1>
-          <p className="subtitle">The agent proposes and coordinates; deterministic demo policy gates eligibility; authorized people confirm physical facts and custody.</p>
+          <div className="eyebrow">SafiOps / Plan dashboard</div>
+          <h1>Extra-food plan</h1>
+          <p className="subtitle">The agent suggests next steps. Fixed demo checks apply, and people confirm food details, pickup, and delivery.</p>
         </div>
-        <StatusPill tone="simulated">SIMULATION MODE</StatusPill>
+        <StatusPill tone="simulated">DEMO ONLY</StatusPill>
       </div>
 
       <div className="notice" style={{ marginBottom: 16 }}>
         <span aria-hidden="true">!</span>
-        <span>All partners, route outcomes, timer settings, and impact calculations are simulated. No live government, charity, courier, or waste-provider service is connected.</span>
+        <span>All partner replies, collection steps, timer settings, and impact figures are part of this demo. No government, charity, driver, or waste service is contacted.</span>
       </div>
 
       <div className="command-summary">
         <section className="panel countdown-panel">
-          <div className="eyebrow">{timerStopped ? 'Rescue window · stopped' : 'Remaining demo-safe window'}</div>
+          <div className="eyebrow">{timerStopped ? 'Plan timer · stopped' : 'Demo time remaining'}</div>
           <div className={`countdown-large${minutesLeft <= 30 ? ' warning' : ''}`} aria-live="polite">{countdown}</div>
-          <p className="panel-description">Timer is illustrative and based on the entered demo window; not a legal food-safety determination.</p>
+          <p className="panel-description">This demo timer is not a food-safety decision.</p>
           <span className="small-mono">BATCH {session.batch_id}</span>
         </section>
         <section className="panel">
-          <div className="panel-head"><div><h2>Decision trace</h2><p className="panel-description">Latest persisted events in the rescue plan.</p></div><StatusPill tone="neutral">{`${events.length} EVENTS`}</StatusPill></div>
+          <div className="panel-head"><div><h2>Plan updates</h2><p className="panel-description">Recent updates for this food request.</p></div><StatusPill tone="neutral">{`${events.length} UPDATES`}</StatusPill></div>
           {!session.intake_confirmed ? (
             <div className="empty-workflow-inline">
-              <p>Begin with one photo and the chef's two confirmations.</p>
-              <Link className="button" to="/chef">Open chef intake</Link>
+              <p>Start with a food photo and the chef’s two confirmations.</p>
+              <Link className="button" to="/chef">Enter food details</Link>
             </div>
           ) : events.length === 0 ? (
             <div className="empty-workflow-inline">
-              <p>Intake is confirmed. Send the offer to the simulated recipient portal to start the decision ladder.</p>
-              <Link className="button" to="/recipient">Open recipient offer</Link>
+              <p>Food details are confirmed. Send a demo offer to the food bank or charity.</p>
+              <Link className="button" to="/recipient">View food offer</Link>
             </div>
           ) : (
             <div className="trace-list compact-trace">
@@ -144,7 +144,7 @@ export function DashboardPage() {
                   <div className="trace-copy">
                     <strong>{event.event_type.replaceAll('_', ' ')}</strong>
                     <span>{event.summary}</span>
-                    <span className="small-mono">{event.status} · {event.event_hash.slice(0, 12)}</span>
+                    <span className="small-mono">{event.status.replaceAll('_', ' ')} · Record {event.event_hash.slice(0, 12)}</span>
                   </div>
                   <span className="trace-time">{new Date(event.created_at).toLocaleTimeString()}</span>
                 </article>
@@ -156,53 +156,53 @@ export function DashboardPage() {
 
       <div className="grid two" style={{ marginTop: 16, alignItems: 'start' }}>
         <section className="panel">
-          <div className="panel-head"><div><h2>Rescue ladder</h2><p className="panel-description">Ordered stages with persisted status.</p></div></div>
+          <div className="panel-head"><div><h2>Plan steps</h2><p className="panel-description">Each step shows its current status.</p></div></div>
           <div className="ladder-list">
             {steps.map((step, index) => {
               const status = statusForStep(step.kind, events)
               return (
                 <article className="ladder-step" key={step.title}>
-                  <span className={`ladder-number${status !== 'PENDING' ? ' done' : ''}`}>{index + 1}</span>
+                  <span className={`ladder-number${status !== 'WAITING' ? ' done' : ''}`}>{index + 1}</span>
                   <div className="ladder-content"><strong>{step.title}</strong><span>{step.detail}</span></div>
-                  <StatusPill tone={status === 'PENDING' ? 'neutral' : status.includes('FALLBACK') ? 'blocked' : 'success'}>{status}</StatusPill>
+                  <StatusPill tone={status === 'WAITING' ? 'neutral' : status.includes('STOPPED') ? 'blocked' : 'success'}>{status}</StatusPill>
                 </article>
               )
             })}
           </div>
           <div className="button-row">
-            {!session.intake_confirmed && <Link className="button" to="/chef">Start intake</Link>}
-            {session.intake_confirmed && !session.rescue_result && <Link className="button" to="/recipient">Open recipient offer</Link>}
-            {session.rescue_result && session.rescue_result.selected_recipient !== 'reloop' && <Link className="button" to="/driver">Continue to driver handover</Link>}
-            {session.rescue_result?.selected_recipient === 'reloop' && <Link className="button" to="/compost">View compost fallback</Link>}
-            <Link className="button secondary" to="/organiser">Organiser escalation</Link>
+            {!session.intake_confirmed && <Link className="button" to="/chef">Enter food details</Link>}
+            {session.intake_confirmed && !session.rescue_result && <Link className="button" to="/recipient">View food offer</Link>}
+            {session.rescue_result && session.rescue_result.selected_recipient !== 'reloop' && <Link className="button" to="/driver">Continue to pickup and delivery</Link>}
+            {session.rescue_result?.selected_recipient === 'reloop' && <Link className="button" to="/compost">View organic-waste pickup</Link>}
+            <Link className="button secondary" to="/organiser">Ask a manager to review</Link>
           </div>
           {session.rescue_result && session.rescue_result.selected_recipient !== 'reloop' && !handoverLocked && !rescueRevoked && (
             <div className="revoke-panel">
-              <strong>Reversible before final physical handover</strong>
-              <span>Revoking will block driver pickup and create a compost fallback record.</span>
+              <strong>Can be stopped before delivery is confirmed</strong>
+              <span>Stopping blocks driver pickup and records the organic-waste option.</span>
               {confirmRevoke ? (
                 <div className="button-row">
                   <button className="button danger-button" disabled={revoking} onClick={() => void revokeCurrentRescue()} type="button">
-                    {revoking ? 'Revoking...' : 'Confirm revoke and fallback'}
+                    {revoking ? 'Stopping...' : 'Confirm and stop plan'}
                   </button>
-                  <button className="button secondary" disabled={revoking} onClick={() => setConfirmRevoke(false)} type="button">Keep rescue active</button>
+                  <button className="button secondary" disabled={revoking} onClick={() => setConfirmRevoke(false)} type="button">Keep food plan active</button>
                 </div>
               ) : (
-                <button className="button secondary" onClick={() => setConfirmRevoke(true)} type="button">Revoke rescue</button>
+                <button className="button secondary" onClick={() => setConfirmRevoke(true)} type="button">Stop food donation plan</button>
               )}
             </div>
           )}
           {revokeMessage && <div className="result-banner" role="status">{revokeMessage}</div>}
-          {handoverLocked && <div className="notice final-lock-note" style={{ marginTop: 14 }}>Final handover is locked. The physical custody transfer cannot be revoked digitally.</div>}
+          {handoverLocked && <div className="notice final-lock-note" style={{ marginTop: 14 }}>Delivery is confirmed. This physical handover cannot be undone here.</div>}
         </section>
 
         <section className="panel">
-          <div className="panel-head"><div><h2>Safeguards and current batch</h2><p className="panel-description">Visible controls for the judge walkthrough.</p></div></div>
+          <div className="panel-head"><div><h2>Checks and current request</h2><p className="panel-description">Visible controls for the demo.</p></div></div>
           <div className="safeguard-list">
-            <div><span className={session.untouched_confirmed ? 'safeguard-check' : 'safeguard-wait'}>{session.untouched_confirmed ? '✓' : '!'}</span><span><strong>Human PIC confirmation</strong><small>{session.untouched_confirmed ? 'Unserved status confirmed' : 'Not confirmed — route blocked'}</small></span></div>
-            <div><span className="safeguard-check">✓</span><span><strong>Policy separated from AI</strong><small>Demo eligibility gate is deterministic</small></span></div>
-            <div><span className="safeguard-check">✓</span><span><strong>Human custody confirmation</strong><small>Temperature entry and final recipient PIN</small></span></div>
-            <div><span className="safeguard-check">✓</span><span><strong>Final handover lock</strong><small>Post-handover state cannot be revoked</small></span></div>
+            <div><span className={session.untouched_confirmed ? 'safeguard-check' : 'safeguard-wait'}>{session.untouched_confirmed ? '✓' : '!'}</span><span><strong>Person in charge confirmed</strong><small>{session.untouched_confirmed ? 'Food is unserved' : 'Not confirmed — sharing is blocked'}</small></span></div>
+            <div><span className="safeguard-check">✓</span><span><strong>Fixed checks, not AI decisions</strong><small>Demo rules decide whether to continue</small></span></div>
+            <div><span className="safeguard-check">✓</span><span><strong>People confirm each handover</strong><small>Temperature and one-time code are recorded</small></span></div>
+            <div><span className="safeguard-check">✓</span><span><strong>Delivery confirmation locks the plan</strong><small>Completed physical handover cannot be undone here</small></span></div>
           </div>
           <div className="divider" />
           <div className="food-offer compact">
@@ -212,9 +212,9 @@ export function DashboardPage() {
             <div><span>Estimated weight</span><strong>{`${session.estimated_weight_kg} kg`}</strong></div>
           </div>
           <div className="button-row">
-            <Link className="button secondary" to="/compost">Compost fallback</Link>
-            <Link className="button secondary" to="/audit">Open audit package</Link>
-            <Link className="button secondary" to="/requests">Partner request log</Link>
+            <Link className="button secondary" to="/compost">Organic-waste option</Link>
+            <Link className="button secondary" to="/audit">Open activity record</Link>
+            <Link className="button secondary" to="/requests">View service requests</Link>
           </div>
         </section>
       </div>

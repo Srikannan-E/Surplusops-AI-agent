@@ -30,12 +30,12 @@ function SafeWindowStatus({ job }: { job: DemoJob }) {
   const expiresAt = started
     ? new Date(now + remaining / Math.max(1, job.clock_speed) * 1000)
     : null
-  return <section aria-label="Food safe-window countdown" className={`safe-window-status${remaining <= 900 && started && !terminal ? ' safe-window-urgent' : ''}`}>
-    <div><strong>Safe time window</strong><span>{!started ? 'Starts when the chef confirms the food' : terminal ? 'Rescue window stopped' : `Demo clock ${job.clock_speed}×`}</span></div>
+  return <section aria-label="Food safe-time countdown" className={`safe-window-status${remaining <= 900 && started && !terminal ? ' safe-window-urgent' : ''}`}>
+    <div><strong>Safe time window</strong><span>{!started ? 'Starts when the kitchen confirms the food' : terminal ? 'Pickup window stopped' : `Demo clock ${job.clock_speed}×`}</span></div>
     <strong className="safe-window-clock" aria-live="off">{started ? clockText(remaining) : 'Not started'}</strong>
     {started && expiresAt && !terminal && <small>Estimated expiry · {expiresAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</small>}
-    {started && terminal && <small>Timer stopped for this rescue outcome</small>}
-    <p>Time remaining to complete safe pickup and handover. This is a demo estimate, not a food-safety certification.</p>
+    {started && terminal && <small>Timer stopped for this pickup outcome</small>}
+    <p>Time left to complete pickup and delivery. This demo estimate does not certify food safety.</p>
   </section>
 }
 
@@ -54,8 +54,8 @@ function pickupLocationText(job: DemoJob) {
 function PortalFrame({ children, error, reconnecting }: { children: ReactNode; error: string; reconnecting: boolean }) {
   const { job, refresh } = useJobSync()
   return <main className="portal-screen">
-    <header className="portal-header"><a aria-label="SafiOps home" className="portal-brand" href="/"><BrandMark className="portal-brand-logo" /><span>SafiOps</span></a><div className="portal-header-badges">{job?.clock_speed === 60 && <span className="clock-badge">Sped up</span>}<span className="simulated-tag">SIMULATED PARTNER</span></div></header>
-    {reconnecting && <div className="portal-reconnect" role="status">◌ Reconnecting to live job…</div>}
+    <header className="portal-header"><a aria-label="SafiOps home" className="portal-brand" href="/"><BrandMark className="portal-brand-logo" /><span>SafiOps</span></a><div className="portal-header-badges">{job?.clock_speed === 60 && <span className="clock-badge">Sped up</span>}<span className="simulated-tag">DEMO ONLY</span></div></header>
+    {reconnecting && <div className="portal-reconnect" role="status">◌ Reconnecting to the demo job…</div>}
     {error && <div className="portal-error" role="alert"><span>{error}</span>{!reconnecting && <button className="button button-outline" onClick={() => void refresh()} type="button">Retry</button>}</div>}
     {children}
     <footer className="portal-footer">Demo portal · no external service contacted</footer>
@@ -63,16 +63,16 @@ function PortalFrame({ children, error, reconnecting }: { children: ReactNode; e
 }
 
 function PortalLoading({ title }: { title: string }) {
-  return <div className="portal-loading" aria-live="polite"><span className="spinner" />Connecting to active rescue job…<small>{title}</small></div>
+  return <div className="portal-loading" aria-live="polite"><span className="spinner" />Connecting to the active food plan…<small>{title}</small></div>
 }
 
 function RescueCancellationStatus({ job }: { job: DemoJob }) {
   const cancellation = [...job.events].reverse().find((event) => event.type === 'RESCUE_PLAN_CANCELLED')
   const message = cancellation?.payload.message ?? cancellation?.payload.reason
-  return <section aria-label="Rescue cancellation status" className="portal-state-card stop-state" role="status">
+  return <section aria-label="Food pickup cancellation status" className="portal-state-card stop-state" role="status">
     <span className="state-symbol">!</span>
-    <h2>Rescue stopped</h2>
-    <p>{typeof message === 'string' ? `${message} Do not collect. Follow the latest status in the shared rescue record.` : 'The rescue plan was stopped. Do not collect. Follow the latest status in the shared rescue record.'}</p>
+    <h2>Food pickup stopped</h2>
+    <p>{typeof message === 'string' ? `${message} Do not collect. Check the latest update in the shared activity record.` : 'This food pickup plan was stopped. Do not collect. Check the latest update in the shared activity record.'}</p>
   </section>
 }
 
@@ -182,18 +182,18 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
   )
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
-      <div className="portal-heading"><span className="step-kicker">{targetTier === 1 ? 'FOOD BANK · SIMULATED' : 'REGISTERED CHARITY · SIMULATED'}</span><h1>{accepted ? 'Offer accepted' : awaiting ? `Can you take ${job.estimated_weight_kg} kg of ${job.dishes.join(' and ')}?` : 'Waiting for an offer'}</h1><p>{job.batch_id}</p></div>
+      <div className="portal-heading"><span className="step-kicker">{targetTier === 1 ? 'FOOD BANK · DEMO' : 'REGISTERED CHARITY · DEMO'}</span><h1>{accepted ? 'Food offer accepted' : awaiting ? `Can you take ${job.estimated_weight_kg} kg of ${job.dishes.join(' and ')}?` : 'Waiting for a food offer'}</h1><p>Plan reference · {job.batch_id}</p></div>
       <SafeWindowStatus job={job} />
       {targetTier === 1 && <EventNoticeInbox />}
       {targetTier === 1 && job.status === 'DRAFT' && job.heads_up_sent ? <section className="offer-card">
-        <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>Possible surplus heads-up</strong><small>SIMULATED PARTNER · non-binding estimate</small></span><span className="offer-live">STANDBY</span></div>
-        <div className="offer-data"><div><span>Event</span><strong>{job.event_name}</strong></div><div><span>Expected size</span><strong>{job.donation_intent?.size_class ?? 'Not stated'} · Estimate</strong></div></div>
-        <p className="portal-caveat">This is not a confirmed donation or a guaranteed collection. Actual food details follow end-of-service confirmation.</p>
-        <button className="button button-primary portal-wide" disabled={pending || job.slot_acknowledged} onClick={() => void acknowledgeHeadsUp()} type="button">{job.slot_acknowledged ? 'Standby acknowledged' : 'Acknowledge standby'}</button>
+        <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>Possible extra-food notice</strong><small>DEMO · early estimate only</small></span><span className="offer-live">STANDBY</span></div>
+        <div className="offer-data"><div><span>Event</span><strong>{job.event_name}</strong></div><div><span>Expected amount</span><strong>{job.donation_intent?.size_class ?? 'Not stated'} · Estimate</strong></div></div>
+        <p className="portal-caveat">This is not a confirmed donation or collection. Confirmed food details follow the end-of-service check.</p>
+        <button className="button button-primary portal-wide" disabled={pending || job.slot_acknowledged} onClick={() => void acknowledgeHeadsUp()} type="button">{job.slot_acknowledged ? 'Notice acknowledged' : 'Acknowledge notice'}</button>
       </section> : awaiting ? <section className="offer-card">
-        <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>{currentRecipient}</strong><small>Simulated partner</small></span><span className="offer-live">OFFER OPEN</span></div>
-        <div className="offer-dishes"><span>ESTIMATED PICKUP</span><strong>{job.estimated_pickup_at ? new Date(job.estimated_pickup_at).toLocaleString() : 'Not available yet'}</strong></div>
-        <fieldset className="dish-acceptance"><legend>Choose dishes you can accept</legend>
+        <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>{currentRecipient}</strong><small>Demo service</small></span><span className="offer-live">OFFER OPEN</span></div>
+        <div className="offer-dishes"><span>ESTIMATED PICKUP TIME</span><strong>{job.estimated_pickup_at ? new Date(job.estimated_pickup_at).toLocaleString() : 'Not available yet'}</strong></div>
+        <fieldset className="dish-acceptance"><legend>Choose the food you can accept</legend>
           {job.dishes.map((dish) => <label key={dish}><input checked={selectedDishes.includes(dish)} onChange={(event) => {
             const next = event.target.checked
               ? [...selectedDishes, dish]
@@ -203,10 +203,10 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
         </fieldset>
         {selectedDishes.length > 0 && selectedDishes.length < job.dishes.length && <label className="portal-field">Estimated weight for accepted dishes (kg) <span className="assumed-badge">Required for partial</span><input inputMode="decimal" min="0.1" max={job.estimated_weight_kg} step="0.1" type="number" value={acceptedWeight} onChange={(event) => setAcceptedWeight(event.target.value)} /></label>}
         <div className="offer-data"><div><span>Pickup point</span><strong>{pickupLocationText(job)}</strong></div><div><span>Allergens</span><strong>{job.allergens.join(', ') || 'None listed'}</strong></div><div><span>Halal status</span><strong>{job.halal_status}</strong></div></div>
-        <p className="portal-caveat">Dietary details are venue-provided, not independently verified. An offer is not food-safety certification.</p>
-        <div className="preset-response"><span>Story response: {presetLabel}{presetAccepts ? '' : ` · ${presetReason}`}</span><button className="text-button" disabled={pending} onClick={() => void applyPreset()} type="button">Use story response</button></div>
+        <p className="portal-caveat">Dietary details come from the venue and are not independently checked. An offer does not certify food safety.</p>
+        <div className="preset-response"><span>Demo response: {presetLabel}{presetAccepts ? '' : ` · ${presetReason}`}</span><button className="text-button" disabled={pending} onClick={() => void applyPreset()} type="button">Use demo response</button></div>
         <button className="button button-primary portal-wide" disabled={pending || selectedDishes.length === 0 || (selectedDishes.length !== job.dishes.length && (!acceptedWeight || Number(acceptedWeight) <= 0 || Number(acceptedWeight) > job.estimated_weight_kg))} onClick={() => void submit('OFFER_ACCEPTED')} type="button">Yes, we’ll take it{selectedDishes.length < job.dishes.length ? ' (partial)' : ''}</button>
-        <div className="decline-block"><span>Choose a reason if you can’t take it</span><div className="reason-chips">{['No capacity', 'Pickup window too short', 'Food type not accepted'].map((value) => <button aria-pressed={reason === value} className={`reason-chip${reason === value ? ' selected' : ''}`} key={value} onClick={() => setReason(value)} type="button">{value}</button>)}</div><button className="button button-outline portal-wide" disabled={pending || !reason} onClick={() => void submit('OFFER_DECLINED')} type="button">No</button></div>
+        <div className="decline-block"><span>Choose a reason if you can’t accept it</span><div className="reason-chips">{['No capacity', 'Pickup window too short', 'Food type not accepted'].map((value) => <button aria-pressed={reason === value} className={`reason-chip${reason === value ? ' selected' : ''}`} key={value} onClick={() => setReason(value)} type="button">{value}</button>)}</div><button className="button button-outline portal-wide" disabled={pending || !reason} onClick={() => void submit('OFFER_DECLINED')} type="button">Decline offer</button></div>
       </section>       : delivered ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Food received</h2><p>The delivery PIN was confirmed and the handover is complete.</p></section>
         : accepted && targetTier === job.current_tier ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>{job.status === 'PICKED_UP' ? 'Driver has collected the food' : 'Waiting for driver'}</h2><p>{job.status === 'PICKED_UP' ? 'Share this one-time delivery PIN with the driver at handover.' : `${currentRecipient} accepted the offer. Keep the food ready for the simulated pickup scan.`}</p>
           {job.status === 'ACCEPTED' && targetTier === 2 && acceptedByThisPortal && <div className="console-verification-code recipient-verification-code" aria-label="Pickup code for driver">
@@ -241,7 +241,7 @@ function RecipientPortalContent({ targetTier }: { targetTier: 1 | 2 }) {
           </form>}
           </section>
         : job.status === 'COMPOST_REQUESTED' || job.cancelled ? <RescueCancellationStatus job={job} />
-          : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>{job.heads_up_sent && !job.end_of_service_outcome ? 'Waiting for end of service' : 'No open offer'}</h2><p>{job.heads_up_sent ? 'The heads-up is only an estimate. A confirmed offer will appear after the chef reports actual surplus.' : 'An incoming offer will appear here when the chef confirms intake on the command console.'}</p></section>}
+          : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>{job.heads_up_sent && !job.end_of_service_outcome ? 'Waiting for service to end' : 'No open offer'}</h2><p>{job.heads_up_sent ? 'The early notice is only an estimate. A confirmed offer will appear after the kitchen reports the extra food.' : 'An incoming offer will appear here after the kitchen confirms the food details.'}</p></section>}
       <RescueAgentPanel batchId={job.batch_id} partner={targetTier === 1 ? 'food_bank' : 'charity'} showPartnerDecision={awaiting} />
     </div>
   </PortalFrame>
@@ -306,28 +306,28 @@ function RescueAgentPanel({ batchId, partner, showPartnerDecision = false }: {
       setMessage(result.reply)
       setCancellationReason('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The rescue could not be cancelled.')
+      setError(cause instanceof Error ? cause.message : 'The food plan could not be cancelled.')
     } finally {
       setPending(false)
     }
   }
 
-  return <section aria-label="Rescue agent conversation" className="offer-card portal-surprise-update">
+  return <section aria-label="SafiOps conversation" className="offer-card portal-surprise-update">
     <form onSubmit={(event) => void submit(event)}>
-      <h2>Talk to the rescue agent</h2>
-      <label className="portal-field">Ask a question or send a message<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask about this rescue or SafiOps, reply to an offer, or report a change…" /></label>
-      {showPartnerDecision && <p className="portal-caveat">The agent will review your message as an offer decision or operational update based on what you write.</p>}
-      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Reviewing your message…' : 'Send to rescue agent'}</button>
+      <h2>Talk to SafiOps</h2>
+      <label className="portal-field">Ask a question or send an update<textarea maxLength={1200} required value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask about this food plan or SafiOps, reply to an offer, or report a change…" /></label>
+      {showPartnerDecision && <p className="portal-caveat">SafiOps will read your message as an offer decision or an update based on what you write.</p>}
+      <button className="button button-outline portal-wide" disabled={pending || !text.trim()} type="submit">{pending ? 'Reviewing your message…' : 'Send to SafiOps'}</button>
     </form>
     {message && <div role="status"><AgentMessage text={message} /></div>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {cancellationReason && <div className="agent-reply-backdrop">
       <section aria-label="Confirm rescue cancellation" aria-modal="true" className="agent-reply-dialog" role="dialog">
-        <h2>Cancel this rescue?</h2>
+        <h2>Cancel this food pickup?</h2>
         <p><strong>Reason provided:</strong> {cancellationReason}</p>
-        <p>Confirming closes the rescue and notifies the simulated recipient and any active collection service. This cannot be undone.</p>
+        <p>Confirming closes the food plan and notifies the demo recipient and any active collection service. This cannot be undone.</p>
         <div className="agent-confirm-actions">
-          <button className="button button-outline" disabled={pending} onClick={() => setCancellationReason('')} type="button">Keep rescue active</button>
+          <button className="button button-outline" disabled={pending} onClick={() => setCancellationReason('')} type="button">Keep food plan active</button>
           <button className="button button-primary" disabled={pending} onClick={() => void confirmCancellation()} type="button">{pending ? 'Cancelling…' : 'Confirm cancellation'}</button>
         </div>
       </section>
@@ -387,14 +387,14 @@ function EventNoticeInbox() {
   }
 
   return <section aria-label="Food Bank event notices" className="event-notice-inbox">
-    <div className="event-notice-heading"><h2>Event notices</h2><span>SIMULATED INBOX</span></div>
+    <div className="event-notice-heading"><h2>Event notices</h2><span>DEMO INBOX</span></div>
     {loading && <p role="status">Loading event notices…</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {!loading && !error && !notices.length && <p className="portal-caveat">No event notices yet. Newly saved event cards will appear here.</p>}
     {safetyAcknowledgements.map((record) => (
       <article className="event-notice-card" key={record.id}>
-        <div className="event-notice-title"><h3>{display(record.payload.event_name) || 'Rescue intake'}</h3><span>DETAILS NOT PROVIDED</span></div>
-        <p className="event-notice-simulation">Simulated rescue acknowledgement · no external service contacted</p>
+        <div className="event-notice-title"><h3>{display(record.payload.event_name) || 'Food plan'}</h3><span>DETAILS NOT PROVIDED</span></div>
+        <p className="event-notice-simulation">Demo acknowledgement · no external service contacted</p>
         <p>{display(record.payload.message)}</p>
         {Array.isArray(record.payload.missing_details) && <ul>
           {record.payload.missing_details.map((detail) => <li key={String(detail)}>{String(detail)}</li>)}
@@ -410,7 +410,7 @@ function EventNoticeInbox() {
         : []
       return <article className={`event-notice-card${withdrawn ? ' event-notice-withdrawn' : ''}`} key={record.id}>
         <div className="event-notice-title"><h3>{display(payload.event_name)}</h3><span>{withdrawn ? 'WITHDRAWN' : 'EVENT NOTICE'}</span></div>
-        <p className="event-notice-simulation">Simulated update · no external service contacted</p>
+        <p className="event-notice-simulation">Demo update · no external service contacted</p>
         <dl className="event-notice-details">
           <div><dt>Venue</dt><dd>{display(payload.venue)}</dd></div>
           <div><dt>Pickup address</dt><dd>{display(payload.pickup_location)}</dd></div>
@@ -468,13 +468,13 @@ function DriverPortalContent() {
   }
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
-      <div className="portal-heading"><span className="step-kicker">SIMULATED LOGISTICS</span><h1>Driver handover</h1><p>{job.batch_id} · Pickup: {pickupLocationText(job)}</p></div>
+      <div className="portal-heading"><span className="step-kicker">DEMO COLLECTION SERVICE</span><h1>Driver pickup and delivery</h1><p>Plan reference · {job.batch_id} · Pickup: {pickupLocationText(job)}</p></div>
       <SafeWindowStatus job={job} />
       <section className="driver-card">
         {stopped ? <RescueCancellationStatus job={job} />
           : delivered ? <div className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Handover complete</h2><p>Delivery PIN recorded. Physical handover is locked.</p></div>
             : <>
-              {job.status === 'ACCEPTED' ? <div className="driver-step"><h2>Step 1 · Pickup</h2><p>Enter the 8-digit pickup code shown on this rescue’s desktop collection ticket.</p><label className="portal-field">Recipient pickup code<input autoComplete="one-time-code" enterKeyHint="done" inputMode="numeric" maxLength={8} pattern="[0-9]*" type="text" value={pickupCode} onChange={(event) => setPickupCode(normalizeOneTimeCode(event.target.value))} placeholder="8-digit code" /></label><label className="portal-field">Recorded temperature (°C)<input inputMode="decimal" type="number" value={temperature} onChange={(event) => setTemperature(event.target.value)} /></label><p className="portal-caveat">Only use the pickup code for this rescue. Recorded at pickup only; this is not live temperature monitoring.</p><button className="button button-primary portal-wide" disabled={pending || pickupCode.length !== 8} onClick={() => void pickup()} type="button">Verify code & record pickup</button></div>
+              {job.status === 'ACCEPTED' ? <div className="driver-step"><h2>Step 1 · Pickup</h2><p>Enter the 8-digit pickup code shown on the collection ticket for this food plan.</p><label className="portal-field">Pickup code<input autoComplete="one-time-code" enterKeyHint="done" inputMode="numeric" maxLength={8} pattern="[0-9]*" type="text" value={pickupCode} onChange={(event) => setPickupCode(normalizeOneTimeCode(event.target.value))} placeholder="8-digit code" /></label><label className="portal-field">Recorded temperature (°C)<input inputMode="decimal" type="number" value={temperature} onChange={(event) => setTemperature(event.target.value)} /></label><p className="portal-caveat">Use only the code for this food plan. Temperature is recorded at pickup, not monitored live.</p><button className="button button-primary portal-wide" disabled={pending || pickupCode.length !== 8} onClick={() => void pickup()} type="button">Verify code and record pickup</button></div>
                 : pickedUp ? <div className="driver-step"><h2>Step 2 · Delivery</h2><p>Enter the 6-digit delivery PIN shown in the Food Bank portal for this rescue.</p><label className="portal-field">Recipient delivery PIN<input autoComplete="one-time-code" enterKeyHint="done" inputMode="numeric" maxLength={6} pattern="[0-9]*" type="text" value={pin} onChange={(event) => setPin(normalizeOneTimeCode(event.target.value))} placeholder="6-digit PIN" /></label><p className="portal-caveat">This is a different code from the pickup code.</p><button className="button button-primary portal-wide" disabled={pending || pin.length !== 6} onClick={() => void handover()} type="button">Verify PIN & confirm delivery</button></div>
                   : <div className="portal-state-card"><span className="state-symbol">◌</span><h2>Waiting for an accepted offer</h2><p>A pickup QR and code will be available after a recipient accepts.</p></div>}
             </>}
@@ -527,21 +527,21 @@ function ComposterPortalContent() {
   }
   return <PortalFrame error={error} reconnecting={reconnecting}>
     <div className="portal-content">
-      <div className="portal-heading"><span className="step-kicker">ORGANIC WASTE FALLBACK · SIMULATED</span><h1>{requested ? 'Compost booking' : 'Compost portal'}</h1><p>{job.batch_id}</p></div>
-      {confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Collection complete</h2><p>The compost collection code was verified and the simulated compost outcome is recorded in the audit package.</p></section>
+      <div className="portal-heading"><span className="step-kicker">ORGANIC-WASTE COLLECTION · DEMO</span><h1>{requested ? 'Collection booking' : 'Organic-waste collection'}</h1><p>Plan reference · {job.batch_id}</p></div>
+      {confirmed ? <section className="portal-state-card success-state"><span className="state-symbol">✓</span><h2>Collection complete</h2><p>The collection code was checked and the demo outcome was saved in the activity record.</p></section>
         : job.status === 'SEALED' && job.cancelled ? <RescueCancellationStatus job={job} /> : requested ? <section className="offer-card compost-card">
-        <ol className="compost-progress" aria-label="Compost booking progress">
+        <ol className="compost-progress" aria-label="Collection booking progress">
           <li className="complete"><span>1</span><strong>Requested</strong></li>
           <li className={accepted ? 'complete' : 'current'}><span>2</span><strong>Accept</strong></li>
           <li className={scheduledAt ? 'complete' : accepted ? 'current' : ''}><span>3</span><strong>Schedule</strong></li>
           <li className={confirmed ? 'complete' : scheduledAt ? 'current' : ''}><span>4</span><strong>Verify</strong></li>
         </ol>
-        <div className="offer-partner"><span className="partner-avatar">♻</span><span><strong>Simulated compost collection</strong><small>SIMULATED PARTNER</small></span><span className="offer-live">{accepted ? scheduledAt ? 'SCHEDULED' : 'ACCEPTED' : 'BOOKING REQUESTED'}</span></div>
+        <div className="offer-partner"><span className="partner-avatar">♻</span><span><strong>Demo organic-waste collection</strong><small>DEMO SERVICE</small></span><span className="offer-live">{accepted ? scheduledAt ? 'SCHEDULED' : 'ACCEPTED' : 'BOOKING REQUESTED'}</span></div>
         <div className="offer-dishes"><span>FOOD STREAM</span><strong>{job.dishes.join(' and ')}</strong></div>
         <div className="offer-data"><div><span>Estimated weight</span><strong>{job.estimated_weight_kg} kg</strong></div><div><span>Pickup point</span><strong>{pickupLocationText(job)}</strong></div><div><span>Request reference</span><strong>{job.batch_id}</strong></div></div>
         {!accepted ? <>
-          <p className="portal-caveat">Accepting confirms the simulated booking. Collection is confirmed separately at the scheduled time with the kitchen code.</p>
-          <button className="button button-primary portal-wide" disabled={pending} onClick={() => void acceptBooking()} type="button">Accept compost booking</button>
+          <p className="portal-caveat">Accepting confirms this demo booking. Collection is confirmed separately at the scheduled time with the kitchen code.</p>
+          <button className="button button-primary portal-wide" disabled={pending} onClick={() => void acceptBooking()} type="button">Accept collection booking</button>
         </> : !scheduledAt ? <>
           <p className="portal-caveat">Booking accepted. Choose the collection time your service can support; the kitchen will see this scheduled time.</p>
           <form onSubmit={(event) => void scheduleCollection(event)}>
@@ -556,7 +556,7 @@ function ComposterPortalContent() {
         </>}
         {formError && <p className="inline-error" role="alert">{formError}</p>}
       </section>
-        : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No compost request yet</h2><p>If recipient routing is unsafe or unsuccessful, the agent will create a compost fallback request here.</p></section>}
+        : <section className="portal-state-card"><span className="state-symbol">◌</span><h2>No collection request yet</h2><p>If food donation is unsafe or no recipient can accept it, SafiOps can request organic-waste collection here.</p></section>}
       <RescueAgentPanel batchId={job.batch_id} partner="compost" showPartnerDecision={requested} />
     </div>
   </PortalFrame>

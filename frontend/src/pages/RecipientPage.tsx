@@ -44,10 +44,10 @@ export function RecipientPage() {
   if (!current.intake_confirmed) {
     return (
       <section className="panel empty-workflow">
-        <div className="eyebrow">02 / Recipient portal</div>
-        <h1>No offer to review yet</h1>
-        <p className="subtitle">Complete the chef intake first. This screen acts as a simulated registered charity and does not contact any real recipient.</p>
-        <Link className="button" to="/chef">Go to chef intake</Link>
+        <div className="eyebrow">02 / Food bank or charity</div>
+        <h1>No food offer to review yet</h1>
+        <p className="subtitle">Enter and confirm the food details first. This demo screen does not contact a real food bank or charity.</p>
+        <Link className="button" to="/chef">Enter food details</Link>
       </section>
     )
   }
@@ -56,11 +56,11 @@ export function RecipientPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">02 / Recipient portal</div>
-          <h1>Review a rescue offer</h1>
-          <p className="subtitle">This simulated recipient can accept or decline with a reason. A decline triggers the next ladder step automatically.</p>
+          <div className="eyebrow">02 / Food bank or charity</div>
+          <h1>Review food offer</h1>
+          <p className="subtitle">In this demo, a food bank or charity can accept or decline. If they decline, SafiOps checks the next option.</p>
         </div>
-        <StatusPill tone="simulated">SIMULATED PARTNER</StatusPill>
+        <StatusPill tone="simulated">DEMO RESPONSE</StatusPill>
       </div>
 
       <div className="grid two" style={{ alignItems: 'start' }}>
@@ -92,11 +92,11 @@ export function RecipientPage() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h2>Recipient decision</h2>
-              <p className="panel-description">A simulated acceptance creates a dispatch; a decline moves to the backup recipient.</p>
+              <h2>Food bank or charity response</h2>
+              <p className="panel-description">Accepting records a demo collection. If declined, SafiOps checks another food bank or charity.</p>
             </div>
           </div>
-          {completed && <div className="notice" style={{ marginBottom: 14 }}>This batch already has a recorded rescue outcome. Start a new batch to simulate another response.</div>}
+          {completed && <div className="notice" style={{ marginBottom: 14 }}>This food plan already has a recorded outcome. Start a new plan to try another response.</div>}
           <div className="decision-buttons">
             <button aria-pressed={response === 'accept'} className={`decision-button accept${response === 'accept' ? ' active' : ''}`} disabled={completed} onClick={() => setResponse('accept')} type="button">Accept offer</button>
             <button aria-pressed={response === 'decline'} className={`decision-button decline${response === 'decline' ? ' active' : ''}`} disabled={completed} onClick={() => setResponse('decline')} type="button">Decline offer</button>
@@ -115,11 +115,11 @@ export function RecipientPage() {
           )}
           {response === 'decline' && (
             <div className="replan-box">
-              <strong>Next ladder step: community recipient</strong>
-              <span>Backup response</span>
+              <strong>Next option: another food bank or charity</strong>
+              <span>Demo reply</span>
               <select disabled={completed} value={backupResponse} onChange={(event) => setBackupResponse(event.target.value as 'accept' | 'decline')}>
                 <option value="accept">Accept — dispatch is simulated</option>
-                <option value="decline">Decline — use compost fallback</option>
+                <option value="decline">Decline — show organic-waste option</option>
               </select>
               {backupResponse === 'decline' && (
                 <input aria-label="Backup recipient decline reason" disabled={completed} placeholder="Reason (optional)" value={backupReason} onChange={(event) => setBackupReason(event.target.value)} />
@@ -128,17 +128,17 @@ export function RecipientPage() {
           )}
           <div className="button-row">
             <button className="button" disabled={!response || (response === 'decline' && !reason.trim()) || submitting || completed} onClick={() => void submitResponse()} type="button">
-              {submitting ? 'Recording response...' : 'Confirm response and re-plan'}
+              {submitting ? 'Saving reply...' : 'Confirm reply and update plan'}
             </button>
           </div>
           {completed && (
             <div className="result-banner" role="status">
-              <strong>{current.rescue_result?.outcome.replaceAll('-', ' ') ?? 'Rescue plan recorded'}.</strong> Open the command centre for the decision trace and countdown.
-              <div className="button-row"><button className="button secondary" onClick={() => navigate('/command')} type="button">View command centre</button></div>
+              <strong>{current.rescue_result?.outcome.replaceAll('-', ' ') ?? 'Food plan recorded'}.</strong> Open the plan dashboard to see updates and the timer.
+              <div className="button-row"><button className="button secondary" onClick={() => navigate('/command')} type="button">View plan dashboard</button></div>
             </div>
           )}
           {error && <div className="result-banner error" role="alert">{error}</div>}
-          <p className="footer-note">Acceptance is a simulated offer response, not a physical handover or food-safety certification.</p>
+          <p className="footer-note">Acceptance is a demo reply, not a real pickup, delivery, or food-safety approval.</p>
         </section>
       </div>
     </>

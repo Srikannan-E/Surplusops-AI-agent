@@ -5,10 +5,10 @@ import { useDemoSession } from '../lib/demoSession'
 import type { PortalRecord } from '../types'
 
 const serviceNames: Record<string, string> = {
-  'uae-food-bank': 'Recipient offer',
+  'uae-food-bank': 'Food bank offer',
   'registered-charity': 'Registered charity offer',
-  collecteroo: 'Logistics dispatch',
-  reloop: 'Compost booking',
+  collecteroo: 'Pickup service request',
+  reloop: 'Organic-waste collection',
   'ne-ma-style-report': 'ne’ma-style impact record',
 }
 
@@ -26,7 +26,7 @@ export function PartnerRequestsPage() {
       setRecords(allRecords)
       setError('')
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not load simulated partner requests.')
+      setError(requestError instanceof Error ? requestError.message : 'Could not load demo service requests.')
     } finally {
       setLoading(false)
     }
@@ -42,7 +42,7 @@ export function PartnerRequestsPage() {
         }
       })
       .catch((requestError: unknown) => {
-        if (active) setError(requestError instanceof Error ? requestError.message : 'Could not load simulated partner requests.')
+        if (active) setError(requestError instanceof Error ? requestError.message : 'Could not load demo service requests.')
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -76,11 +76,11 @@ export function PartnerRequestsPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">08 / Partner requests log</div>
-          <h1>One intake, many simulated systems</h1>
-          <p className="subtitle">Review mock recipient offers, compost requests, logistics dispatches, and a ne’ma-style data record for the current batch.</p>
+          <div className="eyebrow">08 / Service request history</div>
+          <h1>One food plan, multiple services</h1>
+          <p className="subtitle">Review demo food offers, collection requests, delivery details, and the illustrative ne’ma-style record for this plan.</p>
         </div>
-        <StatusPill tone="simulated">ALL MOCK / NO EXTERNAL SUBMISSION</StatusPill>
+        <StatusPill tone="simulated">DEMO ONLY · NOT SENT</StatusPill>
       </div>
       <div className="notice" style={{ marginBottom: 16 }}>
         <span aria-hidden="true">!</span>
@@ -88,16 +88,16 @@ export function PartnerRequestsPage() {
       </div>
       <section className="panel">
         <div className="panel-head">
-          <div><h2>{session.batch_id}</h2><p className="panel-description">Requests persisted locally by the demo backend.</p></div>
+          <div><h2>Food plan · {session.batch_id}</h2><p className="panel-description">Requests saved in this demo.</p></div>
           <div className="button-row" style={{ marginTop: 0 }}>
             <StatusPill tone="neutral">{`${records.length} REQUESTS`}</StatusPill>
-            <button className="button secondary" disabled={busy} onClick={() => void createNemaRecord()} type="button">{busy ? 'Recording...' : 'Add ne’ma-style record'}</button>
+            <button className="button secondary" disabled={busy} onClick={() => void createNemaRecord()} type="button">{busy ? 'Saving...' : 'Add sample ne’ma record'}</button>
           </div>
         </div>
         {notice && <div className="result-banner" role="status">{notice}</div>}
         {error && <div className="result-banner error" role="alert">{error}</div>}
-        {loading ? <div className="empty-state">Loading partner requests...</div> : records.length === 0 ? (
-          <div className="empty-state">No partner requests are recorded yet. Run the recipient flow or create a compost request.</div>
+        {loading ? <div className="empty-state">Loading requests...</div> : records.length === 0 ? (
+          <div className="empty-state">No requests yet. Review a food offer or create an organic-waste collection request.</div>
         ) : (
           <div className="record-list">
             {records.map((record) => (
@@ -108,7 +108,7 @@ export function PartnerRequestsPage() {
                   <span>{record.id} · {record.created_at ? new Date(record.created_at).toLocaleString() : ''}</span>
                   <span>{`${record.status} · ${Object.entries(record.payload).filter(([key]) => key !== 'batch_id').slice(0, 4).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`).join(' · ')}`}</span>
                 </div>
-                <StatusPill tone="simulated">SIMULATED</StatusPill>
+                <StatusPill tone="simulated">DEMO</StatusPill>
               </article>
             ))}
           </div>

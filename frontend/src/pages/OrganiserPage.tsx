@@ -53,9 +53,9 @@ export function OrganiserPage() {
     return (
       <section className="panel empty-workflow">
         <div className="eyebrow">05 / Organiser oversight</div>
-        <h1>No active rescue</h1>
-        <p className="subtitle">Start the chef intake to create a batch for organiser escalation.</p>
-        <Link className="button" to="/chef">Go to chef intake</Link>
+        <h1>No active food plan</h1>
+        <p className="subtitle">Enter food details first, then ask a manager to review the plan if needed.</p>
+        <Link className="button" to="/chef">Enter food details</Link>
       </section>
     )
   }
@@ -64,11 +64,11 @@ export function OrganiserPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">05 / Organiser oversight</div>
-          <h1>Escalation and human takeover</h1>
-          <p className="subtitle">A demo alert is raised at the 30-minute mark. The organiser can take control instead of leaving the agent to continue.</p>
+          <div className="eyebrow">05 / Manager review</div>
+          <h1>Manager review</h1>
+          <p className="subtitle">A demo alert appears at 30 minutes. The manager can pause the agent and decide what happens next.</p>
         </div>
-        <StatusPill tone={takenOver ? 'success' : 'blocked'}>{takenOver ? 'HUMAN IN CONTROL' : 'ESCALATION ACTIVE'}</StatusPill>
+        <StatusPill tone={takenOver ? 'success' : 'blocked'}>{takenOver ? 'MANAGER IN CONTROL' : 'REVIEW NEEDED'}</StatusPill>
       </div>
 
       <section className="panel escalation-panel">
@@ -80,16 +80,16 @@ export function OrganiserPage() {
           <StatusPill tone="blocked">30 MINUTES LEFT / DEMO ALERT</StatusPill>
         </div>
         <div className="countdown-large" aria-live="polite">{displayTime}</div>
-        <p className="panel-description">Illustrative escalation countdown. It is not a food safety window or a live timer from a venue system.</p>
+        <p className="panel-description">This example countdown is not a food-safety timer and does not come from a venue system.</p>
         <div className="button-row">
           <button className="button secondary" disabled={running || seconds === 0 || takenOver} onClick={startTimer} type="button">
-            {running ? 'Demo countdown running...' : 'Start / resume demo countdown'}
+            {running ? 'Demo timer running...' : 'Start or resume demo timer'}
           </button>
           <button className="button danger-button" disabled={takingOver || takenOver} onClick={() => void takeOver()} type="button">
-            {takingOver ? 'Recording takeover...' : takenOver ? 'Takeover recorded' : 'Take over rescue now'}
+            {takingOver ? 'Saving manager review...' : takenOver ? 'Manager review saved' : 'Pause and review plan'}
           </button>
         </div>
-        {takenOver && <div className="result-banner">Human organiser takeover is recorded in the tamper-evident event chain. Automated actions should pause pending a human decision.</div>}
+        {takenOver && <div className="result-banner">Manager review is recorded in the activity history. The agent should pause until a person decides what happens next.</div>}
         {error && <div className="result-banner error" role="alert">{error}</div>}
       </section>
     </>

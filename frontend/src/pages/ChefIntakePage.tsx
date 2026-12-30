@@ -93,7 +93,7 @@ export function ChefIntakePage() {
       saveDemoSession(updated)
       navigate('/recipient')
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not record intake confirmation.')
+      setError(requestError instanceof Error ? requestError.message : 'Could not confirm the food details.')
     } finally {
       setSaving(false)
     }
@@ -126,7 +126,7 @@ export function ChefIntakePage() {
       saveDemoSession({ ...updated, rescue_result: result })
       navigate('/command')
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not run the safety fallback scenario.')
+      setError(requestError instanceof Error ? requestError.message : 'Could not apply the safe-disposal option.')
     } finally {
       setSaving(false)
     }
@@ -149,9 +149,9 @@ export function ChefIntakePage() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">01 / Chef intake</div>
-          <h1>Capture surplus once</h1>
-          <p className="subtitle">Take or upload one photo, choose the dishes from the hotel menu, then confirm the photo and unserved status.</p>
+          <div className="eyebrow">01 / Food details</div>
+          <h1>Record extra food</h1>
+          <p className="subtitle">Take or upload a photo, choose dishes from the hotel menu, then confirm the photo and that the food has not been served.</p>
         </div>
         <div className="button-row" style={{ marginTop: 0 }}>
           <button className="button secondary" onClick={startNewBatch} type="button">Start new batch</button>
@@ -174,7 +174,7 @@ export function ChefIntakePage() {
             <span className="small-mono">{session.batch_id}</span>
           </div>
           <label className="photo-upload" htmlFor="food-photo">
-            {previewUrl ? <img src={previewUrl} alt="Selected surplus food preview" /> : (
+            {previewUrl ? <img src={previewUrl} alt="Selected extra food preview" /> : (
               <span className="photo-placeholder">
                 <strong>Take a photo or choose from gallery</strong>
                 <span>JPG, PNG, or WebP · local preview only</span>
@@ -199,11 +199,11 @@ export function ChefIntakePage() {
               <input id="venue" value={session.venue_name} onChange={(event) => update('venue_name', event.target.value)} />
             </div>
             <div className="field">
-              <label htmlFor="event">Event / service</label>
+              <label htmlFor="event">Event or meal service</label>
               <input id="event" value={session.event_name} onChange={(event) => update('event_name', event.target.value)} />
             </div>
             <div className="field">
-              <label htmlFor="weight">Estimated surplus weight (kg)</label>
+              <label htmlFor="weight">Estimated extra-food weight (kg)</label>
               <input id="weight" type="number" min="0.1" max="5000" step="0.1" value={session.estimated_weight_kg} onChange={(event) => update('estimated_weight_kg', Number(event.target.value))} />
             </div>
             <div className="field">
@@ -266,7 +266,7 @@ export function ChefIntakePage() {
           </div>
           <div className="button-row">
             <button className="button" disabled={!ready || saving} onClick={() => void submitIntake()} type="button">
-              {saving ? 'Recording intake...' : 'Confirm intake and send offer'}
+              {saving ? 'Saving food details...' : 'Confirm details and send offer'}
             </button>
             {!untouched && (
               <button
@@ -275,15 +275,15 @@ export function ChefIntakePage() {
                 onClick={() => void runUnconfirmedFallback()}
                 type="button"
               >
-                {saving ? 'Running fallback...' : 'Run unconfirmed → compost demo'}
+                {saving ? 'Saving...' : 'Food not confirmed → demo waste pickup'}
               </button>
             )}
             <button className="button secondary" onClick={() => navigate('/command')} type="button">
-              View command centre
+              View plan dashboard
             </button>
           </div>
           {error && <div className="result-banner error" role="alert">{error}</div>}
-          <p className="footer-note">Menu and dietary values are preloaded venue-declared demo data. If the image or human safety confirmation is missing, the system must not authorize food for human consumption.</p>
+          <p className="footer-note">Menu and dietary details are sample data provided by the venue. Without a photo and human confirmation, this demo will not offer the food for people to eat.</p>
         </section>
       </div>
     </>

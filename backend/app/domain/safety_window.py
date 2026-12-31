@@ -23,7 +23,7 @@ def _parse_time(value: str | None) -> datetime | None:
 
 def calculate_safe_window(
     *,
-    event_started_at: str | None,
+    food_cooked_at: str | None,
     rescue_started_at: str,
     weather: dict[str, Any] | None,
 ) -> dict[str, Any]:
@@ -31,10 +31,10 @@ def calculate_safe_window(
     if rescue_started is None:
         raise ValueError("Rescue start time must be a valid ISO-8601 timestamp.")
 
-    reference = _parse_time(event_started_at) if event_started_at else None
+    reference = _parse_time(food_cooked_at) if food_cooked_at else None
     if reference is None or reference > rescue_started:
         reference = rescue_started
-    elapsed_minutes = max(0, int((rescue_started - reference).total_seconds() // 60))
+    elapsed_seconds = max(0, int((rescue_started - reference).total_seconds()))
 
     allowed_minutes = BASE_WINDOW_MINUTES
     ambient_temperature = None
@@ -50,11 +50,12 @@ def calculate_safe_window(
                 allowed_minutes = WARM_WINDOW_MINUTES
                 weather_adjustment = "warm ambient conditions; assumed maximum 45-minute window"
 
-    remaining_minutes = max(0, min(BASE_WINDOW_MINUTES, allowed_minutes) - elapsed_minutes)
+    remaining_seconds = max(0, min(BASE_WINDOW_MINUTES, allowed_minutes) * 60 - elapsed_seconds)
+    remaining_minutes = remaining_seconds // 60
     return {
-        "remaining_seconds": remaining_minutes * 60,
+        "remaining_seconds": remaining_seconds,
         "remaining_minutes": remaining_minutes,
-        "elapsed_since_reference_minutes": elapsed_minutes,
+        "elapsed_since_reference_minutes": elapsed_seconds // 60,
         "reference_time": reference.isoformat(),
         "ambient_temperature_c": ambient_temperature,
         "weather_adjustment": weather_adjustment,

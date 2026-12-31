@@ -26,8 +26,12 @@ function toLocalDateTime(value?: string | null): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
 
+function localDateTimeValue(date: Date): string {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
 function getEventCookedAt(event: FoodEvent): string {
-  return event.cooked_at || event.start
+  return event.cooked_at || ''
 }
 
 export function EventHubPage() {
@@ -46,6 +50,9 @@ export function EventHubPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [now] = useState(() => new Date())
+  const cookedAtMin = localDateTimeValue(new Date(now.getFullYear(), now.getMonth(), now.getDate()))
+  const cookedAtMax = localDateTimeValue(now)
 
   const loadEvents = async () => {
     try {
@@ -156,6 +163,18 @@ export function EventHubPage() {
       setError('Capture pickup coordinates to enable the live weather check before saving this event.')
       return
     }
+    if (!editing && cookedAt) {
+      const cookedAtDate = new Date(cookedAt)
+      const current = new Date()
+      if (
+        !Number.isFinite(cookedAtDate.getTime())
+        || cookedAtDate > current
+        || cookedAtDate.toDateString() !== current.toDateString()
+      ) {
+        setError('Food cooked time must be earlier than now today.')
+        return
+      }
+    }
     if (menuItems.length && (!menuConfirmed || menuItems.some((item) => !item.confirmed))) {
       setError('Confirm the menu details, or remove the menu and save this as a quick food plan.')
       return
@@ -171,7 +190,7 @@ export function EventHubPage() {
       pickup_location: draft.pickup_location.trim(),
       location_latitude: coordinates?.latitude ?? null,
       location_longitude: coordinates?.longitude ?? null,
-      cooked_at: editing ? getEventCookedAt(editing) : cookedAt ? new Date(cookedAt).toISOString() : undefined,
+      cooked_at: editing ? editing.cooked_at : cookedAt ? new Date(cookedAt).toISOString() : undefined,
       start: editing?.start ?? now.toISOString(),
       end: editing?.end ?? new Date(now.getTime() + 4 * 60 * 60_000).toISOString(),
       guest_count: editing?.guest_count ?? 1,
@@ -253,7 +272,7 @@ export function EventHubPage() {
           <label className="event-location-field">Pickup address<input required value={draft.pickup_location} onChange={(event) => setDraft({ ...draft, pickup_location: event.target.value })} placeholder="Building, entrance, loading bay" /></label>
           {editing
             ? <label>Food cooked at<input aria-label="Food cooked at" disabled type="datetime-local" value={cookedAt} /></label>
-            : <label>Food cooked at (optional)<input type="datetime-local" value={cookedAt} onChange={(event) => setCookedAt(event.target.value)} /></label>}
+            : <label>Food cooked at (optional)<input aria-label="Food cooked at (optional)" max={cookedAtMax} min={cookedAtMin} type="datetime-local" value={cookedAt} onChange={(event) => setCookedAt(event.target.value)} /><small>Choose a time today, no later than now.</small></label>}
           <button aria-label="Capture required pickup coordinates" className="simple-secondary location-capture" onClick={captureLocation} type="button"><MapPin size={16} />{coordinates ? 'Refresh device location' : 'Use device location'}</button>
         </div>
         {locationStatus && <p className="location-status" role={/denied|turned off|could not|unavailable|timed out|does not provide/i.test(locationStatus) ? 'alert' : 'status'}>{locationStatus}</p>}

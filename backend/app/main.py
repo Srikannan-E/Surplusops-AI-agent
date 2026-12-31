@@ -536,7 +536,7 @@ def _record_food_bank_event_notice(event: dict[str, Any]) -> dict[str, Any]:
             "venue": event["venue"],
             "pickup_location": event.get("pickup_location") or event["venue"],
             "start": event["start"],
-            "cooked_at": event.get("cooked_at") or event["start"],
+            "cooked_at": event.get("cooked_at"),
             "end": event["end"],
             "guest_count": event["guest_count"],
             "contact": event["contact"],
@@ -562,7 +562,7 @@ def update_food_event(event_id: str, event: FoodEvent) -> dict[str, Any]:
         if active and active.get("event_id") == event_id and active.get("status") != "DRAFT":
             raise HTTPException(status_code=409, detail="This event is attached to an active rescue and cannot be edited.")
         result = event.model_dump()
-        result["cooked_at"] = existing.get("cooked_at") or existing.get("start") or event.start
+        result["cooked_at"] = existing.get("cooked_at")
         if existing and existing.get("food_bank_notice"):
             result["food_bank_notice"] = existing["food_bank_notice"]
         save_food_event(event_id, result)
@@ -641,6 +641,7 @@ def select_food_event(
                 if event.get("location_latitude") is not None and event.get("location_longitude") is not None
                 else None
             ),
+            "cooked_at": event.get("cooked_at"),
             "dishes": [item["name"] for item in event["menu_items"]],
             "allergens": sorted({allergen for item in event["menu_items"] for allergen in item["allergens"]}),
             "halal_status": "declared by venue; unverified",
@@ -1767,19 +1768,16 @@ def _initialize_safe_window(
     weather: dict[str, Any] | None,
 ) -> None:
     rescue_started_at = str(job.get("rescue_started_at") or datetime.now(timezone.utc).isoformat())
+    cooked_at = job.get("cooked_at") or (event.get("cooked_at") if event else None)
     policy = calculate_safe_window(
-        event_started_at=(
-            str(job.get("cooked_at"))
-            if job.get("cooked_at")
-            else str(event.get("cooked_at") or event.get("start"))
-            if event
-            else None
-        ),
+        food_cooked_at=str(cooked_at) if cooked_at else None,
         rescue_started_at=rescue_started_at,
         weather=weather,
     )
     policy["event_start_time"] = event.get("start") if event else None
-    policy["food_cooked_at"] = job.get("cooked_at") or (event.get("cooked_at") if event else None)
+    policy["food_cooked_at"] = cooked_at
+    policy["reference_source"] = "recorded_cooked_time" if cooked_at else "confirmation_time_assumed"
+    policy["cooked_time_missing"] = cooked_at is None
     job["remaining_safe_seconds"] = policy["remaining_seconds"]
     job["clock_anchor"] = rescue_started_at
     job["clock_stopped_at"] = None
@@ -1787,7 +1785,7 @@ def _initialize_safe_window(
         job,
         "compute_safe_window",
         {"minutes": policy["remaining_minutes"], "policy": policy["policy"]},
-        "Apply the conservative demo window using event start, rescue start, and live ambient weather. Weather may shorten but never extend the window.",
+        "Apply the conservative demo window using the recorded cooked time, rescue start, and live ambient weather. If cooked time is missing, start at chef confirmation rather than the scheduled event start. Weather may shorten but never extend the window.",
     )
     _append_job_event(job, "WINDOW_COMPUTED", "agent", False, policy)
 

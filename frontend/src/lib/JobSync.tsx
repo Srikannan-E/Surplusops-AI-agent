@@ -16,7 +16,9 @@ function isUnavailablePrivateJob(cause: unknown): boolean {
 
 export function JobSyncProvider({ children }: { children: ReactNode }) {
   const location = useLocation()
-  const linkedBatchId = getLinkedJobId(location.search)
+  const linkedBatchIdFromUrl = getLinkedJobId(location.search)
+  const [resetLink, setResetLink] = useState<string | null>(null)
+  const linkedBatchId = resetLink === linkedBatchIdFromUrl ? null : linkedBatchIdFromUrl
   const [job, setJob] = useState<DemoJob | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -148,6 +150,10 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
         sessionStorage.setItem(`surplusops.owner-capability.${jobSnapshot.batch_id}`, jobSnapshot.owner_capability)
         delete jobSnapshot.owner_capability
       }
+      if (type === 'JOB_RESET') {
+        setSessionDemoJobId(jobSnapshot.batch_id)
+        if (linkedBatchIdFromUrl) setResetLink(linkedBatchIdFromUrl)
+      }
       updateJob(jobSnapshot)
       setError('')
     } catch (cause) {
@@ -157,7 +163,7 @@ export function JobSyncProvider({ children }: { children: ReactNode }) {
       pendingRef.current = false
       setPending(false)
     }
-  }, [updateJob])
+  }, [linkedBatchIdFromUrl, updateJob])
 
   const value = useMemo(
     () => ({ job, loading, error, reconnecting, pending, command, refresh }),

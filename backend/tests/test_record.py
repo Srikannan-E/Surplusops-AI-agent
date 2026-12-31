@@ -8,7 +8,7 @@ from pypdf import PdfReader
 
 from app.domain.capabilities import create_portal_capabilities
 from app.domain import record as record_domain
-from app.domain.record import DISCLAIMER, build_record
+from app.domain.record import build_record
 from app.domain.record_pdf import render_pdf
 from app.main import download_hotel_record, get_hotel_record
 
@@ -117,19 +117,22 @@ class HotelRecordTests(unittest.TestCase):
         self.assertEqual(record.totals["donated_kg"], 3.5)
         self.assertEqual(record.totals["composted_kg"], 2.5)
         self.assertTrue(record.totals["reconciles"])
-        _, text, _ = self._pdf_text(record)
-        self.assertLess(text.index("Donation handover"), text.index("Compost diversion"))
-        self.assertLess(text.index("Compost diversion"), text.index("Offer reconciliation"))
-        self.assertIn("Heads-up size class", text)
+        self.assertEqual(record.template_version, "2.0")
+        _, text, pages = self._pdf_text(record)
+        self.assertEqual(pages, 1)
+        self.assertLess(text.index("DONATION PARTNER"), text.index("COMPOST PARTNER"))
+        self.assertLess(text.index("COMPOST PARTNER"), text.index("4 — KEY EVENT TIMELINE"))
+        self.assertIn("SCHEDULED VS ACTUAL PICKUP", text)
 
     def test_donation_and_compost_variants_render_expected_sections(self) -> None:
         self.job["reconcile"]["actual_weight_kg"] = 3.5
         self.allocations = [self.allocations[0]]
         donation = self._build("donation")
-        _, donation_text, _ = self._pdf_text(donation)
-        self.assertIn("Donation handover", donation_text)
-        self.assertIn("Offers", donation_text)
-        self.assertNotIn("Compost diversion", donation_text)
+        _, donation_text, donation_pages = self._pdf_text(donation)
+        self.assertEqual(donation_pages, 1)
+        self.assertIn("DONATION PARTNER", donation_text)
+        self.assertIn("ONE-TIME CODE VERIFIED", donation_text)
+        self.assertNotIn("COMPOST PARTNER", donation_text)
 
         self.allocations = [
             {
@@ -143,9 +146,10 @@ class HotelRecordTests(unittest.TestCase):
             },
         ]
         compost = self._build("compost")
-        _, compost_text, _ = self._pdf_text(compost)
-        self.assertIn("Compost diversion", compost_text)
-        self.assertIn("Planned diversion from landfill", compost_text)
+        _, compost_text, compost_pages = self._pdf_text(compost)
+        self.assertEqual(compost_pages, 1)
+        self.assertIn("COMPOST PARTNER", compost_text)
+        self.assertIn("COLLECTION CODE VERIFIED", compost_text)
 
     def test_no_surplus_is_one_page_and_contains_release_timestamps(self) -> None:
         self.job["outcome"] = "no_surplus"
@@ -162,8 +166,21 @@ class HotelRecordTests(unittest.TestCase):
         _, text, pages = self._pdf_text(record)
         self.assertEqual(pages, 1)
         self.assertIn("no surplus", text.lower())
-        self.assertIn("Heads-up cancelled at", text)
-        self.assertIn("Slot released at", text)
+        self.assertIn("HEADS-UP CANCELLED AT", text)
+        self.assertIn("SLOT RELEASED AT", text)
+
+    def test_closed_record_uses_one_page_closed_outcome(self) -> None:
+        self.job["outcome"] = "window_expired_closed_without_compost"
+        self.job["status"] = "WINDOW_EXPIRED"
+        self.allocations = []
+        record = self._build()
+
+        _, text, pages = self._pdf_text(record)
+
+        self.assertEqual(pages, 1)
+        self.assertIn("CLOSED", text)
+        self.assertIn("Closed without donation or compost collection", text)
+        self.assertIn("Not confirmed by this record", text)
 
     def test_pdf_privacy_disclaimer_badge_and_deterministic_hash(self) -> None:
         record = self._build()
@@ -171,7 +188,8 @@ class HotelRecordTests(unittest.TestCase):
         second_pdf, _, _ = self._pdf_text(record)
         self.assertEqual(first_pdf, second_pdf)
         self.assertIn("SIMULATED PARTNERS", text)
-        self.assertIn(" ".join(DISCLAIMER.split()), " ".join(text.split()))
+        self.assertIn("Simulation and estimates only.", text)
+        self.assertIn("not a food-safety certificate", text.casefold())
         self.assertNotIn("Jane Example", text)
         self.assertNotIn("+971 50 123 4567", text)
         self.assertNotIn("PICKUP-SECRET", text)
@@ -198,7 +216,6 @@ class HotelRecordTests(unittest.TestCase):
         self.assertEqual(manual_row["outcome"], "manual")
         _, text, _ = self._pdf_text(record)
         self.assertIn("Manual decision", text)
-        self.assertIn("HUMAN_TAKEOVER", text)
 
     def test_broken_chain_and_total_mismatch_are_prominent(self) -> None:
         self.job["reconcile"]["actual_weight_kg"] = 7

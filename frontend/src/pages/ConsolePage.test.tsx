@@ -300,7 +300,15 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(screen.getByLabelText('Venue'), { target: { value: 'Community hall' } })
     fireEvent.change(screen.getByLabelText('Person in charge · phone'), { target: { value: 'PIC · +971 50 000 0000' } })
     fireEvent.change(screen.getByLabelText('Pickup address'), { target: { value: 'Service entrance' } })
-    fireEvent.change(screen.getByLabelText('Food cooked at (optional)'), { target: { value: '2026-11-16T17:30' } })
+    const cookedAtInput = screen.getByLabelText('Food cooked at (optional)') as HTMLInputElement
+    const now = new Date()
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const cookedAt = new Date(now.getTime() - 3 * 60_000)
+    const localValue = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+    expect(cookedAtInput.min).toBe(localValue(todayStart))
+    expect(cookedAtInput.max).toBe(localValue(now))
+    fireEvent.change(cookedAtInput, { target: { value: localValue(cookedAt) } })
+    const enteredCookedAt = new Date(localValue(cookedAt))
     fireEvent.click(screen.getByRole('button', { name: 'Capture required pickup coordinates' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save event' }))
 
@@ -309,7 +317,7 @@ describe('ConsolePage three-state presentation', () => {
       venue: 'Community hall',
       contact: 'PIC · +971 50 000 0000',
       pickup_location: 'Service entrance',
-      cooked_at: new Date('2026-11-16T17:30').toISOString(),
+      cooked_at: enteredCookedAt.toISOString(),
       menu_items: [],
     })))
     expect(await screen.findByText(/simulated Food Bank notice/)).toBeTruthy()
@@ -331,16 +339,14 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.queryByLabelText('Food cooked at (optional)')).toBeNull()
   })
 
-  it('uses the saved event start when a legacy event has no cooked time', async () => {
+  it('does not treat a legacy event start as its cooked time', async () => {
     setJob(makeJob())
     apiMocks.getFoodEvents.mockResolvedValue([{ ...demoEvent, cooked_at: undefined }])
     render(<MemoryRouter><EventHubPage /></MemoryRouter>)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Evening banquet' }))
     const cookedAtInput = await screen.findByLabelText('Food cooked at') as HTMLInputElement
-    const eventStart = new Date(demoEvent.start)
-    const expectedLocalValue = new Date(eventStart.getTime() - eventStart.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
-    expect(cookedAtInput.value).toBe(expectedLocalValue)
+    expect(cookedAtInput.value).toBe('')
     expect(cookedAtInput.disabled).toBe(true)
   })
 

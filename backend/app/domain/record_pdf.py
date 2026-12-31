@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -15,6 +17,7 @@ from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import (
     BaseDocTemplate,
     Frame,
+    Flowable,
     PageBreak,
     PageTemplate,
     Paragraph,
@@ -517,29 +520,561 @@ def _append_details(record: RecordData, font: str, story: list[Any]) -> None:
     story.append(Paragraph(_escape(record.disclaimer), style["body"]))
 
 
+V2_EMERALD = colors.HexColor("#176844")
+V2_EMERALD_TINT = colors.HexColor("#ECFDF5")
+V2_AMBER = colors.HexColor("#D97706")
+V2_AMBER_TINT = colors.HexColor("#FFFBEB")
+V2_RED = colors.HexColor("#DC2626")
+V2_RED_TINT = colors.HexColor("#FEF2F2")
+V2_CHARCOAL = colors.HexColor("#1F2937")
+V2_MUTED = colors.HexColor("#6B7280")
+V2_BORDER = colors.HexColor("#E5E7EB")
+V2_CARD = colors.HexColor("#F9FAFB")
+_V2_PAGE_WIDTH, _V2_PAGE_HEIGHT = A4
+_V2_LEFT = 14 * mm
+_V2_TOP = 12 * mm
+_V2_CONTENT_WIDTH = _V2_PAGE_WIDTH - 2 * _V2_LEFT
+_V2_FOOTER_SPACE = 24 * mm
+
+
+class _V2StatusBadge(Flowable):
+    def __init__(self, label: str, fill: Any, font: str, width: float):
+        super().__init__()
+        self.label = label
+        self.fill = fill
+        self.font = font
+        self.width = width
+        self.height = 20
+
+    def wrap(self, available_width: float, available_height: float) -> tuple[float, float]:
+        return self.width, self.height
+
+    def draw(self) -> None:
+        self.canv.setFillColor(self.fill)
+        self.canv.roundRect(0, 1, self.width, self.height - 2, 5, fill=1, stroke=0)
+        self.canv.setFillColor(colors.white)
+        self.canv.setFont(self.font, 7)
+        self.canv.drawCentredString(self.width / 2, 7.2, self.label)
+
+
+def _v2_styles(font: str) -> dict[str, ParagraphStyle]:
+    return {
+        "title": ParagraphStyle(
+            "RecordV2Title", fontName=font, fontSize=14, leading=16,
+            textColor=V2_CHARCOAL, spaceAfter=0,
+        ),
+        "subtitle": ParagraphStyle(
+            "RecordV2Subtitle", fontName=font, fontSize=7.2, leading=9,
+            textColor=V2_AMBER, spaceAfter=0,
+        ),
+        "section": ParagraphStyle(
+            "RecordV2Section", fontName=font, fontSize=8.5, leading=10,
+            textColor=V2_EMERALD, spaceBefore=3, spaceAfter=2,
+        ),
+        "body": ParagraphStyle(
+            "RecordV2Body", fontName=font, fontSize=7.2, leading=8.4,
+            textColor=V2_CHARCOAL, splitLongWords=False, spaceAfter=0,
+        ),
+        "small": ParagraphStyle(
+            "RecordV2Small", fontName=font, fontSize=6.6, leading=7.6,
+            textColor=V2_CHARCOAL, splitLongWords=False, spaceAfter=0,
+        ),
+        "table": ParagraphStyle(
+            "RecordV2Table", fontName=font, fontSize=6.5, leading=7.4,
+            textColor=V2_CHARCOAL, splitLongWords=False, spaceAfter=0,
+        ),
+        "table_header": ParagraphStyle(
+            "RecordV2TableHeader", fontName=font, fontSize=6.4, leading=7.2,
+            textColor=colors.white, splitLongWords=False, spaceAfter=0,
+        ),
+        "kpi_label": ParagraphStyle(
+            "RecordV2KpiLabel", fontName=font, fontSize=6.2, leading=7,
+            textColor=V2_MUTED, spaceAfter=1,
+        ),
+        "kpi_value": ParagraphStyle(
+            "RecordV2KpiValue", fontName=font, fontSize=10, leading=11.5,
+            textColor=V2_CHARCOAL, spaceAfter=0,
+        ),
+        "badge": ParagraphStyle(
+            "RecordV2Badge", fontName=font, fontSize=7, leading=8.5,
+            textColor=colors.white, alignment=TA_CENTER, spaceAfter=0,
+        ),
+        "cell": ParagraphStyle(
+            "RecordV2Cell", fontName=font, fontSize=6.5, leading=7.4,
+            textColor=V2_CHARCOAL, splitLongWords=False, spaceAfter=0,
+        ),
+    }
+
+
+def _v2_paragraph(value: Any, style: ParagraphStyle) -> Paragraph:
+    return Paragraph(_escape(value if value not in (None, "") else "—"), style)
+
+
+def _v2_table(
+    rows: list[list[Any]],
+    widths: list[float],
+    font: str,
+    *,
+    header: bool = False,
+    background: Any = colors.white,
+    border: Any = V2_BORDER,
+    padding: float = 3,
+    span_last_row: bool = False,
+) -> Table:
+    styles = _v2_styles(font)
+    data = []
+    for row_index, row in enumerate(rows):
+        cell_style = styles["table_header"] if header and row_index == 0 else styles["table"]
+        data.append([
+            cell if isinstance(cell, (Paragraph, Table)) else _v2_paragraph(cell, cell_style)
+            for cell in row
+        ])
+    table = Table(data, colWidths=widths, hAlign="LEFT")
+    commands: list[tuple[Any, ...]] = [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("GRID", (0, 0), (-1, -1), 0.35, border),
+        ("LEFTPADDING", (0, 0), (-1, -1), padding),
+        ("RIGHTPADDING", (0, 0), (-1, -1), padding),
+        ("TOPPADDING", (0, 0), (-1, -1), padding),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), padding),
+        ("BACKGROUND", (0, 0), (-1, -1), background),
+    ]
+    if header:
+        commands.extend([
+            ("BACKGROUND", (0, 0), (-1, 0), V2_EMERALD),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ])
+    if span_last_row:
+        commands.append(("SPAN", (0, -1), (-1, -1)))
+    table.setStyle(TableStyle(commands))
+    return table
+
+
+def _v2_key_value(label: str, value: Any, font: str) -> Paragraph:
+    styles = _v2_styles(font)
+    return Paragraph(
+        f'<font color="#6B7280"><b>{_escape(label.upper())}</b></font><br/>'
+        f'<font color="#1F2937">{_escape(value if value not in (None, "") else "—")}</font>',
+        styles["cell"],
+    )
+
+
+def _v2_format_time(value: Any, *, include_date: bool = False) -> str:
+    if not isinstance(value, str) or not value or value.casefold() == "not recorded":
+        return "—"
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        zone = ZoneInfo(os.getenv("RECORD_TIMEZONE", "Asia/Dubai"))
+        local = timestamp.astimezone(zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        return _v2_human(value)
+    return local.strftime("%d %b %Y, %H:%M GST" if include_date else "%H:%M")
+
+
+def _v2_human(value: Any) -> str:
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if value is None or value == "" or value == "not recorded":
+        return "—"
+    raw = str(value).strip()
+    normalized = raw.casefold().replace("-", "_").replace(" ", "_")
+    translations = {
+        "some_left": "Some food left over",
+        "nothing_left": "No food left over",
+        "yes": "Yes",
+        "no": "No",
+        "unknown": "Not confirmed",
+        "hot": "Hot",
+        "chilled": "Chilled",
+        "ambient": "Room temperature",
+        "sealed": "Sealed",
+        "verified": "Verified",
+        "manual": "Manual decision",
+        "donated": "Donated",
+        "composted": "Composted",
+        "window_expired": "The collection window expired",
+        "safe_window_expired": "The collection window expired",
+        "organiser_approved_compost_after_safe_window_expiry": "The organiser approved compost collection after the collection window expired",
+        "no_recipient_accepted": "No recipient accepted the food",
+        "marked_unsafe_by_chef": "The kitchen marked the food as unsafe",
+        "all_recipients_declined": "All recipients declined",
+        "rescue_closed": "The food plan was closed",
+        "not_confirmed": "Not confirmed",
+    }
+    if normalized in translations:
+        return translations[normalized]
+    return raw.replace("_", " ").replace("-", " ").strip().capitalize()
+
+
+def _v2_number(value: Any, suffix: str = " kg") -> str:
+    if isinstance(value, (int, float)):
+        return f"{value:g}{suffix}"
+    return "—"
+
+
+def _v2_status(record: RecordData) -> tuple[str, Any, Any]:
+    if record.variant == "no_surplus":
+        return "NO SURPLUS", V2_EMERALD, V2_EMERALD_TINT
+    if record.variant == "closed":
+        return "CLOSED", V2_RED, V2_RED_TINT
+    if record.variant == "compost":
+        return "COMPOSTED", V2_AMBER, V2_AMBER_TINT
+    if record.variant == "combined":
+        return "DONATED", V2_EMERALD, V2_EMERALD_TINT
+    return "DONATED", V2_EMERALD, V2_EMERALD_TINT
+
+
+def _v2_reason(record: RecordData) -> str:
+    decisions = record.decision_trail
+    for decision in reversed(decisions):
+        if decision.get("event") in {"RESCUE_CLOSED", "WINDOW_EXPIRED_DECISION", "SAFE_DISPOSAL_FALLBACK"}:
+            reason = decision.get("reason") or decision.get("summary")
+            if reason and reason != "not recorded":
+                return _v2_human(reason)
+    reasons = record.compost.get("reasons") or []
+    if reasons:
+        return _v2_human(reasons[-1].get("reason_code"))
+    return _v2_human(record.time_and_safety.get("expired_window_decision"))
+
+
+def _v2_timeline(record: RecordData, font: str) -> Table:
+    major = {
+        "CHEF_CONFIRMED",
+        "POLICY_BLOCK",
+        "WINDOW_EXPIRED",
+        "WINDOW_EXPIRED_DECISION",
+        "OFFER_ACCEPTED",
+        "COMPOST_CONFIRMED",
+        "RESCUE_CLOSED",
+        "AUDIT_SEALED",
+    }
+    readable = {
+        "CHEF_CONFIRMED": "Kitchen confirmed the food and handling details",
+        "POLICY_BLOCK": "A safety rule blocked the proposed plan",
+        "WINDOW_EXPIRED": "The estimated collection window expired",
+        "WINDOW_EXPIRED_DECISION": "The organiser chose the next safe step",
+        "OFFER_ACCEPTED": "A recipient accepted the offer",
+        "COMPOST_CONFIRMED": "Compost collection was confirmed",
+        "RESCUE_CLOSED": "The food plan was closed",
+        "AUDIT_SEALED": "The activity record was sealed",
+    }
+    combined: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in [*record.timeline, *record.decision_trail]:
+        event = str(item.get("event") or "")
+        at = str(item.get("at") or "")
+        key = (event, at)
+        if event not in major or key in seen:
+            continue
+        seen.add(key)
+        combined.append(item)
+    chosen = combined[:6]
+    rows = [["TIME (GST)", "ROLE", "ACTION & SUMMARY"]]
+    for item in chosen:
+        event = str(item.get("event") or "")
+        action = readable.get(event, _v2_human(event))
+        if event == "OFFER_ACCEPTED":
+            cancelled_offer = next(
+                (offer for offer in record.offers if offer.get("response") == "accepted, then cancelled"),
+                None,
+            )
+            if cancelled_offer:
+                action = "Recipient accepted, but the plan was cancelled"
+                reason = _v2_human(cancelled_offer.get("reason"))
+                if reason != "—":
+                    action += f": {reason}"
+        if event == "WINDOW_EXPIRED_DECISION":
+            reason = _v2_human(item.get("reason"))
+            if reason != "—":
+                action = f"{action}: {reason}"
+        rows.append([
+            _v2_format_time(item.get("at")),
+            _v2_human(item.get("role")),
+            action,
+        ])
+    return _v2_table(rows, [25 * mm, 26 * mm, _V2_CONTENT_WIDTH - 51 * mm], font, header=True, padding=2)
+
+
+def _v2_flowable_height(flowable: Any, width: float) -> float:
+    _, height = flowable.wrap(width, _V2_PAGE_HEIGHT * 4)
+    return flowable.getSpaceBefore() + height + flowable.getSpaceAfter()
+
+
+def _render_pdf_v2(record: RecordData, font: str) -> bytes:
+    from reportlab.pdfgen.canvas import Canvas
+
+    styles = _v2_styles(font)
+    story: list[Any] = []
+    badge_text, badge_color, badge_tint = _v2_status(record)
+    title = Paragraph("EVENT SURPLUS HANDOVER RECORD", styles["title"])
+    subtitle = Paragraph("SIMULATED PARTNERS  •  ESTIMATES ONLY  •  DEMO PROTOTYPE", styles["subtitle"])
+    header_copy = Table([[title], [subtitle]], colWidths=[_V2_CONTENT_WIDTH - 42 * mm], hAlign="LEFT")
+    header_copy.setStyle(TableStyle([
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    badge = _V2StatusBadge(badge_text, badge_color, font, 42 * mm)
+    header = Table([[header_copy, badge]], colWidths=[_V2_CONTENT_WIDTH - 42 * mm, 42 * mm], hAlign="LEFT")
+    header.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story.append(header)
+    story.append(Table([[""]], colWidths=[_V2_CONTENT_WIDTH], rowHeights=[1.5], style=TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), V2_EMERALD),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ])))
+
+    status = "SEALED" if record.integrity.get("verified") and record.status == "SEALED" else _v2_human(record.status)
+    metadata = [[
+        _v2_key_value("Record ID", record.record_id, font),
+        _v2_key_value("Date & time", _v2_format_time(record.generated_at, include_date=True), font),
+        _v2_key_value("Property & event", f"{record.venue.get('property', '—')} · {record.venue.get('event_name', '—')}", font),
+        _v2_key_value("Status", status, font),
+    ]]
+    meta = Table(metadata, colWidths=[_V2_CONTENT_WIDTH * fraction for fraction in (0.22, 0.26, 0.34, 0.18)], hAlign="LEFT")
+    meta.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), V2_CARD),
+        ("BOX", (0, 0), (-1, -1), 0.5, V2_BORDER),
+        ("INNERGRID", (0, 0), (-1, -1), 0.35, V2_BORDER),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.extend([meta, Spacer(1, 3)])
+
+    totals = record.totals
+    kpis = [
+        ("CONFIRMED (EST.)", _v2_number(totals.get("confirmed_kg"))),
+        ("DONATED (FOOD BANK)", _v2_number(totals.get("donated_kg"))),
+        ("COMPOSTED (DIVERTED)", _v2_number(totals.get("composted_kg"))),
+        ("EST. MEALS (0.4 KG/EA)", _v2_human(totals.get("meals_estimate"))),
+    ]
+    kpi_cells = []
+    for label, value in kpis:
+        kpi_cells.append(Paragraph(
+            f'<font color="#6B7280">{_escape(label)}</font><br/><font size="10"><b>{_escape(value)}</b></font>',
+            styles["body"],
+        ))
+    kpi = Table([kpi_cells], colWidths=[_V2_CONTENT_WIDTH / 4] * 4, hAlign="LEFT")
+    kpi.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (1, 0), V2_EMERALD_TINT),
+        ("BACKGROUND", (2, 0), (2, 0), V2_AMBER_TINT if float(totals.get("composted_kg") or 0) > 0 else V2_EMERALD_TINT),
+        ("BACKGROUND", (3, 0), (3, 0), V2_EMERALD_TINT),
+        ("BOX", (0, 0), (-1, -1), 0.5, V2_BORDER),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, V2_BORDER),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.extend([kpi, Spacer(1, 2)])
+    warnings = []
+    if not record.integrity.get("verified"):
+        warnings.append("CHAIN VERIFICATION FAILED")
+    if not totals.get("reconciles"):
+        warnings.append("TOTALS DO NOT RECONCILE")
+    if record.time_and_safety.get("window_expired") is True:
+        warnings.append("FOOD SAFETY WINDOW EXPIRED")
+    if warnings:
+        warning = Paragraph(
+            _escape("  •  ".join(warnings)),
+            ParagraphStyle(
+                "RecordV2Warning", fontName=font, fontSize=7, leading=8.5,
+                textColor=colors.white, alignment=TA_CENTER,
+            ),
+        )
+        warning_box = Table([[warning]], colWidths=[_V2_CONTENT_WIDTH], hAlign="LEFT")
+        warning_box.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), V2_RED if not record.integrity.get("verified") or not totals.get("reconciles") else V2_AMBER),
+            ("BOX", (0, 0), (-1, -1), 0, V2_RED if not record.integrity.get("verified") or not totals.get("reconciles") else V2_AMBER),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        story.extend([warning_box, Spacer(1, 2)])
+
+    def heading(text: str) -> None:
+        story.append(Paragraph(_escape(text.upper()), styles["section"]))
+
+    heading("1 — Food summary")
+    food_rows: list[list[Any]] = [["DISH", "CATEGORY", "HOLDING", "HALAL / ALLERGENS", "WEIGHT", "OUTCOME"]]
+    for item in record.food_summary:
+        halal = _v2_human(item.get("halal"))
+        allergens = ", ".join(item.get("allergens") or []) or "—"
+        food_rows.append([
+            item.get("dish", "—"),
+            _v2_human(item.get("category")),
+            _v2_human(item.get("holding")),
+            f"{halal} / {allergens}",
+            _v2_number(item.get("confirmed_quantity_kg")) if item.get("confirmed_quantity_kg") is not None else "—",
+            _v2_human(item.get("outcome")),
+        ])
+    food_widths = [38 * mm, 21 * mm, 20 * mm, 45 * mm, 21 * mm, _V2_CONTENT_WIDTH - 145 * mm]
+    story.append(_v2_table(food_rows, food_widths, font, header=True, padding=2))
+
+    heading("2 — Safety & confirmation summary")
+    safety = record.time_and_safety
+    confirmations = record.confirmations
+    temperature = safety.get("ambient_temperature_c")
+    if isinstance(temperature, (float, int)):
+        temperature_text = f"{temperature:g} °C ({_v2_human(safety.get('ambient_temperature_source'))})"
+    else:
+        temperature_text = "No live reading"
+    window_text = " → ".join(filter(lambda value: value != "—", [
+        _v2_format_time(safety.get("safe_window_start")),
+        _v2_format_time(safety.get("safe_window_expiry")),
+    ])) or "Not recorded"
+    if safety.get("window_expired") is True:
+        window_text += " · Expired"
+    threshold = safety.get("human_alert_threshold")
+    escalation = _v2_human(threshold)
+    if safety.get("human_alert_at") not in (None, "not recorded"):
+        escalation += f" · {_v2_format_time(safety.get('human_alert_at'))}"
+    safety_cells = [
+        ("CONFIRMED BY ROLE", f"{_v2_human(confirmations.get('confirmed_by_role'))} · {_v2_format_time(confirmations.get('confirmed_at'))}"),
+        ("FOOD-ONLY PHOTOS", str(confirmations.get("food_photo_count", "—"))),
+        ("UNTOUCHED, BACK-OF-HOUSE", _v2_human(confirmations.get("untouched_never_served_back_of_house"))),
+        ("AMBIENT TEMPERATURE", temperature_text),
+        ("DEMO TIME WINDOW", window_text),
+        ("ESCALATION TRIGGER", escalation),
+    ]
+    safety_grid = [
+        [_v2_key_value(label, value, font) for label, value in safety_cells[index:index + 3]]
+        for index in (0, 3)
+    ]
+    safety_table = Table(safety_grid, colWidths=[_V2_CONTENT_WIDTH / 3] * 3, hAlign="LEFT")
+    safety_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), V2_CARD),
+        ("BOX", (0, 0), (-1, -1), 0.5, V2_BORDER),
+        ("INNERGRID", (0, 0), (-1, -1), 0.35, V2_BORDER),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(safety_table)
+
+    heading("3 — Handover details")
+    handover_rows: list[list[Any]]
+    if record.variant == "closed":
+        handover_rows = [
+            ["OUTCOME", "Closed without donation or compost collection"],
+            ["REASON", _v2_reason(record)],
+            ["CONFIRMED WEIGHT (EST.)", _v2_number(totals.get("confirmed_kg"))],
+            ["DISPOSAL STATUS", "Not confirmed by this record"],
+        ]
+        stage_color, stage_tint = V2_RED, V2_RED_TINT
+    elif record.variant == "no_surplus":
+        handover_rows = [
+            ["OUTCOME", "No surplus food remained after service"],
+            ["HEADS-UP CANCELLED AT", _v2_format_time(safety.get("heads_up_cancelled_at"), include_date=True)],
+            ["SLOT RELEASED AT", _v2_format_time(safety.get("slot_released_at"), include_date=True)],
+            ["CONFIRMED WEIGHT (EST.)", _v2_number(totals.get("confirmed_kg"))],
+            ["DISPOSAL STATUS", "Not applicable"],
+        ]
+        stage_color, stage_tint = V2_EMERALD, V2_EMERALD_TINT
+    else:
+        handover_rows = []
+        stage_color = V2_AMBER if record.variant in {"compost", "combined"} else V2_EMERALD
+        stage_tint = V2_AMBER_TINT if record.variant in {"compost", "combined"} else V2_EMERALD_TINT
+        if record.variant in {"donation", "combined"}:
+            donation = record.donations[0] if record.donations else {}
+            handover_rows.extend([
+                ["DONATION PARTNER", f"{_v2_human(donation.get('recipient_type'))} (simulated)"],
+                ["ACCEPTED / HANDED OVER", _v2_number(donation.get("total_qty_kg"))],
+                ["SCHEDULED VS ACTUAL PICKUP", f"ETA { _v2_human(donation.get('requested_eta_minutes')) } min · Actual {_v2_format_time(donation.get('pickup_at'))}"],
+                ["ONE-TIME CODE VERIFIED", _v2_human(donation.get("pickup_verified") or donation.get("delivery_verified"))],
+                ["HANDLER ROLE", _v2_human(donation.get("pickup_role"))],
+            ])
+        if record.variant in {"compost", "combined"}:
+            compost = record.compost
+            compost_reasons = compost.get("reasons") or []
+            reason_text = _v2_human(compost_reasons[-1].get("reason_code")) if compost_reasons else "—"
+            handover_rows.extend([
+                ["COMPOST PARTNER", "Compost collection service (simulated)"],
+                ["COLLECTION CODE VERIFIED", _v2_human(compost.get("collection_code_verified"))],
+                ["REQUESTED VS ACTUAL PICKUP", f"Requested {_v2_format_time(compost.get('requested_collection_time'))} · Actual {_v2_format_time(compost.get('actual_collection_time'))}"],
+                ["WEIGHT HANDED OVER (EST.)", _v2_number(compost.get("weight_kg"))],
+                [f"ROUTING REASON: {reason_text}", ""],
+            ])
+    stage_table = _v2_table(
+        handover_rows,
+        [_V2_CONTENT_WIDTH * 0.31, _V2_CONTENT_WIDTH * 0.69],
+        font,
+        background=stage_tint,
+        border=stage_color,
+        padding=2.5,
+        span_last_row=record.variant in {"compost", "combined"},
+    )
+    story.append(stage_table)
+
+    heading("4 — Key event timeline")
+    story.append(_v2_timeline(record, font))
+
+    buffer = BytesIO()
+    canvas = Canvas(buffer, pagesize=A4, invariant=1)
+    canvas.setTitle("Event Surplus Handover Record")
+    canvas.setAuthor("SafiOps")
+    natural_height = sum(_v2_flowable_height(flowable, _V2_CONTENT_WIDTH) for flowable in story)
+    available_height = _V2_PAGE_HEIGHT - _V2_TOP - _V2_FOOTER_SPACE
+    scale = min(1.0, available_height / max(natural_height, 1))
+    canvas.saveState()
+    canvas.translate(_V2_LEFT * (1 - scale), _V2_TOP * (1 - scale))
+    canvas.scale(scale, scale)
+    y = _V2_PAGE_HEIGHT - _V2_TOP
+    for flowable in story:
+        space_before = flowable.getSpaceBefore()
+        space_after = flowable.getSpaceAfter()
+        _, height = flowable.wrap(_V2_CONTENT_WIDTH, _V2_PAGE_HEIGHT * 4)
+        y -= space_before + height
+        flowable.drawOn(canvas, _V2_LEFT, y)
+        y -= space_after
+    canvas.restoreState()
+
+    integrity = record.integrity
+    first_hash = str(integrity.get("first_hash") or "")[:8]
+    last_hash = str(integrity.get("last_hash") or "")[:8]
+    event_count = integrity.get("event_count", 0)
+    canvas.saveState()
+    canvas.setStrokeColor(V2_BORDER)
+    canvas.setLineWidth(0.5)
+    canvas.line(_V2_LEFT, 24 * mm, _V2_PAGE_WIDTH - _V2_LEFT, 24 * mm)
+    canvas.setFont(font, 6.8)
+    canvas.setFillColor(V2_MUTED)
+    canvas.drawString(
+        _V2_LEFT,
+        18 * mm,
+        f"Record Integrity: {'Verified' if integrity.get('verified') else 'Check required'} ({event_count} events)  •  Chain: {first_hash}... → {last_hash}...  •  Template v2.0",
+    )
+    canvas.setFont(font, 6.2)
+    canvas.drawString(
+        _V2_LEFT,
+        12 * mm,
+        "Simulation and estimates only. Not a food-safety certificate or official regulatory filing.",
+    )
+    canvas.drawRightString(_V2_PAGE_WIDTH - _V2_LEFT, 12 * mm, "Page 1 of 1")
+    canvas.restoreState()
+    canvas.showPage()
+    canvas.save()
+    return buffer.getvalue()
+
+
 def render_pdf(record: RecordData) -> bytes:
     font = _register_unicode_font()
-    if record.variant == "no_surplus":
-        return _render_no_surplus(record, font)
-    buffer = BytesIO()
-    doc = BaseDocTemplate(
-        buffer,
-        pagesize=A4,
-        leftMargin=18 * mm,
-        rightMargin=18 * mm,
-        topMargin=18 * mm,
-        bottomMargin=18 * mm,
-        title="Hotel record",
-        author="SafiOps",
-    )
-    doc.font_name = font
-    doc.record_id = record.record_id
-    doc.short_hash = str(record.integrity.get("last_hash", ""))[:12]
-    doc.chain_verified = bool(record.integrity.get("verified"))
-    frame = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="record")
-    doc.addPageTemplates([PageTemplate(id="record", frames=[frame], onPage=_header_footer)])
-    story: list[Any] = []
-    _common_summary(record, font, story)
-    _append_details(record, font, story)
-    doc.build(story, canvasmaker=_PageCountCanvas)
-    return buffer.getvalue()
+    return _render_pdf_v2(record, font)

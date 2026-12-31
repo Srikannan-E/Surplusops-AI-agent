@@ -971,6 +971,24 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(job["token_usage"]["calls"], 1)
         self.assertTrue(any(event["type"] == "FALLBACK" for event in job["events"]))
 
+    def test_missing_event_cooked_time_does_not_use_old_scheduled_start(self):
+        job = self.client.get("/api/jobs/active").json()
+        job["rescue_started_at"] = datetime.now(timezone.utc).isoformat()
+        old_event = {
+            "start": "2026-11-16T18:00:00+04:00",
+            "cooked_at": None,
+        }
+        main_app._initialize_safe_window(job, old_event, {"available": False})
+
+        self.assertEqual(job["remaining_safe_seconds"], 3600)
+        computed = next(
+            event for event in storage.list_events(job["batch_id"])
+            if event["event_type"] == "WINDOW_COMPUTED"
+        )
+        payload = computed["metadata"]["payload"]
+        self.assertTrue(payload["cooked_time_missing"])
+        self.assertEqual(payload["reference_source"], "confirmation_time_assumed")
+
     def test_quick_food_photo_fails_clearly_without_vision_provider(self):
         active_job = self.client.get("/api/jobs/active").json()
         image_bytes = BytesIO()
@@ -1820,7 +1838,26 @@ class RescueWorkflowTests(unittest.TestCase):
         response = self.client.put(f"/api/events/{event['id']}", json=edited)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["cooked_at"], event["start"])
+        self.assertIsNone(response.json()["cooked_at"])
+
+    def test_legacy_event_cooked_time_is_not_replaced_with_scheduled_start(self):
+        job = self.client.get("/api/jobs/active").json()
+        job["rescue_started_at"] = datetime.now(timezone.utc).isoformat()
+        cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+        main_app._initialize_safe_window(
+            job,
+            {"start": "2026-11-16T18:00:00+04:00", "cooked_at": cooked_at},
+            {"available": False},
+        )
+
+        self.assertIn(job["remaining_safe_seconds"], {40 * 60, 40 * 60 + 1})
+        computed = next(
+            event for event in storage.list_events(job["batch_id"])
+            if event["event_type"] == "WINDOW_COMPUTED"
+        )
+        payload = computed["metadata"]["payload"]
+        self.assertEqual(payload["food_cooked_at"], cooked_at)
+        self.assertEqual(payload["reference_source"], "recorded_cooked_time")
 
     def test_quick_rescue_uses_entered_details_without_event_menu(self):
         job = self.client.get("/api/jobs/active").json()

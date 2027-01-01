@@ -383,15 +383,20 @@ def get_recipient_delivery_pin(
     authorization: str | None = Header(default=None),
 ) -> dict[str, str]:
     response.headers["Cache-Control"] = "no-store"
-    _require_portal_capability(batch_id, authorization, {"food_bank", "driver", "organiser"})
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Demo job not found.")
+        selected_recipient = str(job.get("selected_recipient") or "").casefold()
+        if selected_recipient == "uae-food-bank":
+            recipient_scope = "food_bank"
+        elif "charity" in selected_recipient:
+            recipient_scope = "charity"
+        else:
+            raise HTTPException(status_code=403, detail="This delivery PIN is not available for this recipient portal.")
+        _require_portal_capability(batch_id, authorization, {recipient_scope, "driver", "organiser"})
         if job.get("status") != "PICKED_UP":
             raise HTTPException(status_code=409, detail="The delivery PIN is available after driver pickup.")
-        if job.get("selected_recipient") != "uae-food-bank":
-            raise HTTPException(status_code=403, detail="This delivery PIN is not for the Food Bank portal.")
         _ensure_handover_credentials(job)
         return {"delivery_pin": job["delivery_pin"]}
 
@@ -1942,6 +1947,19 @@ def _run_existing_rescue(
 
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     job = _normalize_job(job)
+    if job.get("status") == "OFFERING" and job.get("current_tier") in {1, 2}:
+        active_service = "food-bank" if job["current_tier"] == 1 else "charity"
+        tracking_changed = False
+        for item in job.get("external_tracking", []):
+            if (
+                item.get("service") in {"food-bank", "charity"}
+                and item.get("service") != active_service
+                and item.get("status") == "requested"
+            ):
+                item["status"] = "cancelled"
+                tracking_changed = True
+        if tracking_changed:
+            save_job(job["batch_id"], job)
     if job.get("status") in {"ACCEPTED", "PICKED_UP"}:
         _ensure_handover_credentials(job)
     if job.get("status") == "COMPOST_REQUESTED" and not job.get("compost_otp"):

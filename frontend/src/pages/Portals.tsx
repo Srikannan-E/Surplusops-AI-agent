@@ -154,6 +154,31 @@ function ActiveFoodRequestNotice({ job, recipient }: { job: DemoJob; recipient: 
   </section>
 }
 
+function InactivePartnerRequestNotice({ job, targetTier }: { job: DemoJob; targetTier: 1 | 2 }) {
+  const service = targetTier === 1 ? 'food-bank' : 'charity'
+  const request = job.external_tracking?.find((item) => item.service === service)
+  if (!request) return null
+  const activeRecipient = job.current_tier === 1 ? 'UAE Food Bank' : 'Registered Charity'
+  const status = request.status === 'declined'
+    ? 'Declined'
+    : request.status === 'accepted'
+      ? 'Accepted, then closed'
+      : 'No longer active'
+  return <section aria-label="Previous food request details" className="event-notice-card partner-request-notice">
+    <div className="event-notice-title"><h2>Food request details · {targetTier === 1 ? 'UAE Food Bank' : 'Registered Charity'}</h2><span>{status.toUpperCase()}</span></div>
+    <p className="event-notice-simulation">This request is not awaiting a response. The active offer is with {activeRecipient}.</p>
+    <dl className="event-notice-details">
+      <div><dt>Food</dt><dd>{job.food_summary || job.dishes.join(', ')}</dd></div>
+      <div><dt>Food cooked at</dt><dd>{displayDateTime(job.cooked_at)}</dd></div>
+      <div><dt>Estimated amount</dt><dd>{job.estimated_weight_kg} kg</dd></div>
+      <div><dt>Pickup location</dt><dd>{pickupLocationText(job)}</dd></div>
+      <div><dt>Estimated pickup</dt><dd>{displayDateTime(request.estimated_pickup_at || job.estimated_pickup_at)}</dd></div>
+      <div><dt>Venue contact</dt><dd>{job.contact || 'Not provided'}</dd></div>
+    </dl>
+    <p className="portal-caveat">Offers are handled one at a time in this demo. No accept or decline action is available for this earlier request.</p>
+  </section>
+}
+
 export function RecipientPortalPage() {
   return <FoodBankPortalPage />
 }
@@ -219,9 +244,7 @@ function RecipientPortalContent({ targetTier, serviceName }: { targetTier: 1 | 2
     })
     return () => { active = false }
   }, [offerAccepted, job?.batch_id])
-  const recipientPickedUp = targetTier === 1
-    && job?.status === 'PICKED_UP'
-    && job.selected_recipient === 'uae-food-bank'
+  const recipientPickedUp = job?.status === 'PICKED_UP' && acceptedByThisPortal
   useEffect(() => {
     if (!recipientPickedUp || !job) return
     let active = true
@@ -280,6 +303,9 @@ function RecipientPortalContent({ targetTier, serviceName }: { targetTier: 1 | 2
     <div className="portal-heading"><span className="step-kicker">{serviceName.toUpperCase()} · DEMO</span><h1>{accepted ? 'Food request accepted' : awaiting ? `Food request: ${job.estimated_weight_kg} kg of ${job.dishes.join(' and ')}` : 'Waiting for a food request'}</h1><p>Plan reference · {job.batch_id}</p></div>
     <SafeWindowStatus job={job} />
     {awaiting && <ActiveFoodRequestNotice job={job} recipient={currentRecipient} />}
+    {!awaiting && job.status === 'OFFERING' && job.current_tier !== targetTier && (
+      <InactivePartnerRequestNotice job={job} targetTier={targetTier} />
+    )}
       {targetTier === 1 && job.status === 'DRAFT' && job.heads_up_sent ? <section className="offer-card">
         <div className="offer-partner"><span className="partner-avatar">♡</span><span><strong>Early event notice</strong><small>DEMO · estimate only</small></span><span className="offer-live">STANDBY</span></div>
         <div className="offer-data"><div><span>Event</span><strong>{job.event_name}</strong></div><div><span>Expected amount</span><strong>{job.donation_intent?.size_class ?? 'Not stated'} · Estimate</strong></div></div>
@@ -317,7 +343,7 @@ function RecipientPortalContent({ targetTier, serviceName }: { targetTier: 1 | 2
               ? <><span>{pickupDetails.code}</span><small>When the driver arrives to collect the food, give them this 8-digit code. They will enter it to confirm pickup.</small></>
               : <p role={pickupDetails?.error ? 'alert' : 'status'}>{pickupDetails?.error ?? 'Loading the pickup code…'}</p>}
           </div>}
-          {job.status === 'PICKED_UP' && targetTier === 1 && <div className="console-verification-code recipient-verification-code" aria-label="Delivery PIN for driver">
+          {job.status === 'PICKED_UP' && acceptedByThisPortal && <div className="console-verification-code recipient-verification-code" aria-label="Delivery PIN for driver">
             <strong>Delivery PIN for driver</strong>
             {deliveryPin?.batchId === job.batch_id && deliveryPin.pin
               ? <><span>{deliveryPin.pin}</span><small>When the driver arrives with the food, give them this 6-digit PIN to confirm the handover.</small></>

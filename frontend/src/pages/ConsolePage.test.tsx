@@ -503,6 +503,32 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByRole('button', { name: 'Decline food request' })).toBeTruthy()
   })
 
+  it('shows Food Bank details read-only when the active offer has moved to charity', () => {
+    setJob(makeJob({
+      status: 'OFFERING',
+      current_tier: 2,
+      external_tracking: [{
+        service: 'food-bank',
+        name: 'UAE Food Bank',
+        status: 'cancelled',
+        pickup_location: 'Business Bay',
+        destination_location: 'UAE Food Bank hub',
+        estimated_pickup_at: '2027-01-01T12:20:00Z',
+      }],
+    }))
+    render(<FoodBankPortalPage />)
+
+    const request = screen.getByRole('region', { name: 'Previous food request details' })
+    expect(within(request).getByText('Food request details · UAE Food Bank')).toBeTruthy()
+    expect(within(request).getByText('This request is not awaiting a response. The active offer is with Registered Charity.')).toBeTruthy()
+    expect(within(request).getByText('Vegetable biryani, Grilled chicken')).toBeTruthy()
+    expect(within(request).getByText('Business Bay')).toBeTruthy()
+    expect(within(request).getByText('Demo kitchen · +971 50 000 0000')).toBeTruthy()
+    expect(within(request).getByText('Estimated pickup')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Accept food donation request/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Decline food request' })).toBeNull()
+  })
+
   it('shows the Food Bank a neutral non-offer status after a compost fallback', () => {
     setJob(makeJob({ status: 'COMPOST_REQUESTED' }))
     render(<FoodBankPortalPage />)
@@ -1359,6 +1385,23 @@ describe('ConsolePage three-state presentation', () => {
     })
     setJob(job)
     render(<FoodBankPortalPage />)
+
+    expect(await screen.findByRole('heading', { name: 'Driver has collected the food' })).toBeTruthy()
+    expect(await screen.findByText('654321')).toBeTruthy()
+    expect(screen.getByLabelText('Delivery PIN for driver')).toBeTruthy()
+    expect(screen.getByText(/When the driver arrives with the food, give them this 6-digit PIN/)).toBeTruthy()
+    expect(apiMocks.getRecipientDeliveryPin).toHaveBeenCalledWith(job.batch_id)
+  })
+
+  it('shows the delivery PIN in the charity portal after driver pickup', async () => {
+    const job = makeJob({
+      status: 'PICKED_UP',
+      current_tier: 2,
+      selected_recipient: 'registered-charity',
+      events: [makeEvent('DRIVER_PICKUP_CONFIRMED', 'Driver pickup recorded.')],
+    })
+    setJob(job)
+    render(<CharityPortalPage />)
 
     expect(await screen.findByRole('heading', { name: 'Driver has collected the food' })).toBeTruthy()
     expect(await screen.findByText('654321')).toBeTruthy()

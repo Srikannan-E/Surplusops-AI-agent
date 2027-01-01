@@ -282,6 +282,31 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(authorized.status_code, 200, authorized.text)
         self.assertEqual(len(authorized.json()["pickup_code"]), 8)
 
+    def test_charity_delivery_pin_is_available_only_to_charity_or_driver_after_pickup(self):
+        job = self.client.post("/api/jobs").json()
+        job.update({
+            "status": "PICKED_UP",
+            "selected_recipient": "registered-charity",
+            "current_tier": 2,
+            "delivery_pin": "654321",
+        })
+        storage.save_job(job["batch_id"], job)
+        capabilities = create_portal_capabilities(job["batch_id"])
+        url = f"/api/jobs/{job['batch_id']}/recipient-delivery-pin"
+
+        unauthorized = self.client.get(
+            url,
+            headers={"Authorization": f"Bearer {capabilities['food_bank']}"},
+        )
+        authorized = self.client.get(
+            url,
+            headers={"Authorization": f"Bearer {capabilities['charity']}"},
+        )
+
+        self.assertEqual(unauthorized.status_code, 403)
+        self.assertEqual(authorized.status_code, 200, authorized.text)
+        self.assertEqual(authorized.json(), {"delivery_pin": "654321"})
+
     def test_rescue_agent_answers_context_questions_and_ignores_off_topic_requests(self):
         job = self.client.post("/api/jobs").json()
         capabilities = create_portal_capabilities(job["batch_id"])
@@ -683,6 +708,31 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertGreater(inputs["safe_window_remaining_seconds"], 0)
         self.assertIn("safe_window_expires_at", inputs)
         self.assertEqual(inputs["demo_clock_speed"], 1)
+
+    def test_job_view_closes_other_recipient_request_when_offer_moves_to_charity(self):
+        job = self.client.get("/api/jobs/active").json()
+        job.update({
+            "status": "OFFERING",
+            "current_tier": 2,
+            "remaining_safe_seconds": 3600,
+            "clock_anchor": datetime.now(timezone.utc).isoformat(),
+            "external_tracking": [
+                {"service": "food-bank", "name": "UAE Food Bank", "status": "requested"},
+                {"service": "charity", "name": "Registered Charity", "status": "requested"},
+            ],
+        })
+        storage.save_job(job["batch_id"], job)
+
+        response = self.client.get(f"/api/jobs/{job['batch_id']}")
+
+        self.assertEqual(response.status_code, 200)
+        tracking = {item["service"]: item["status"] for item in response.json()["external_tracking"]}
+        self.assertEqual(tracking["food-bank"], "cancelled")
+        self.assertEqual(tracking["charity"], "requested")
+        persisted = storage.get_job(job["batch_id"])
+        persisted_tracking = {item["service"]: item["status"] for item in persisted["external_tracking"]}
+        self.assertEqual(persisted_tracking["food-bank"], "cancelled")
+
     def job_command(self, batch_id, key, command_type, actor, payload=None):
         command_payload = dict(payload or {})
         if command_type == "CHEF_CONFIRMED":

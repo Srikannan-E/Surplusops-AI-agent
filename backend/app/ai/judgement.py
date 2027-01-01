@@ -200,7 +200,7 @@ def legal_recipient_options(
     recipient_stats: dict[str, dict[str, Any]] | None = None,
     *,
     pickup_eta_minutes: int = 20,
-    safety_buffer_minutes: int = 15,
+    safety_buffer_minutes: int = 0,
 ) -> list[dict[str, Any]]:
     stats = recipient_stats or {}
     quantity = max(0.0, float(job.get("estimated_weight_kg", 0)))
@@ -322,7 +322,7 @@ def legal_reply_actions(
     *,
     partner: str = "food_bank",
     pickup_eta_minutes: int = 20,
-    safety_buffer_minutes: int = 15,
+    safety_buffer_minutes: int = 0,
 ) -> list[dict[str, Any]]:
     actions: list[dict[str, Any]] = [{"id": "decline", "action": "decline"}]
     if reply.confidence < 0.6 or reply.intent in {"question", "other"}:
@@ -373,7 +373,7 @@ def legal_reply_actions(
         earliest = reply.earliest_time.casefold()
         explicitly_outside_window = any(
             phrase in earliest
-            for phrase in ("after the safe window", "after the window", "outside the window", "after expiry")
+            for phrase in ("after the safe window", "after the window", "outside the window", "after expiry", "after the venue deadline", "outside the pickup deadline")
         )
         confirmed_quantity = max(0.0, float(job.get("estimated_weight_kg", 0)))
         counter_quantity = reply.quantity_kg if reply.quantity_kg is not None else confirmed_quantity

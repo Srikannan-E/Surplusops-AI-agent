@@ -85,6 +85,14 @@ class FoodEvent(StrictModel):
     menu_items: list[EventMenuItem] = Field(default_factory=list, max_length=300)
 
 
+class FoodSafetyEstimateRequest(StrictModel):
+    food_cooked_at: str = Field(min_length=8, max_length=40)
+    venue_setting: Literal["indoor", "outdoor"]
+    food_category: Literal["cooked_perishable", "low_risk"]
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
 class DonationIntent(StrictModel):
     status: DonationIntentStatus = "standby"
     size_class: DonationSizeClass | None = None
@@ -189,16 +197,22 @@ class RescueRunRequest(StrictModel):
     halal_status: Literal["venue_declared", "verified_by_venue", "unknown"] = "unknown"
     remaining_safe_minutes: int = Field(ge=0, le=1440)
     pickup_eta_minutes: int = Field(ge=0, le=1440)
-    safety_buffer_minutes: int = Field(ge=0, le=240, default=20)
+    safety_buffer_minutes: int = Field(ge=0, le=240, default=0)
     food_bank_response: RecipientResponse = "decline"
     food_bank_decline_reason: str = Field(default="", max_length=300)
     charity_response: RecipientResponse = "decline"
     charity_decline_reason: str = Field(default="", max_length=300)
     pickup_location: str = Field(min_length=2, max_length=200)
+    cooked_at: str = Field(default="", max_length=40)
+    venue_setting: Literal["indoor", "outdoor"] | None = None
+    food_category: Literal["cooked_perishable", "low_risk"] | None = None
+    pickup_latitude: float | None = Field(default=None, ge=-90, le=90)
+    pickup_longitude: float | None = Field(default=None, ge=-180, le=180)
     food_bank_location: str = Field(default="UAE Food Bank hub (simulated)", max_length=200)
     charity_location: str = Field(default="Registered charity hub (simulated)", max_length=200)
-    collection_deadline: str = Field(min_length=8, max_length=32)
+    collection_deadline: str = Field(default="", max_length=32)
     estimated_pickup_at: str = Field(default="", max_length=32)
+    pickup_plan_confirmed: bool = False
 
 
 class IntakeConfirmation(StrictModel):

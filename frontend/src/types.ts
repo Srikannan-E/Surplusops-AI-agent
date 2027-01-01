@@ -85,6 +85,7 @@ export type DemoSession = {
   photo_name: string
   estimated_weight_kg: number
   untouched_confirmed: boolean
+  pickup_plan_confirmed: boolean
   allergens_from_menu: string[]
   halal_status: string
   remaining_safe_minutes: number
@@ -146,9 +147,11 @@ export type DemoJob = {
     per_dish_acceptance: Record<string, boolean>
   }
   venue_name: string
+  contact?: string
   dishes: string[]
   food_summary: string
   photo_name: string
+  cooked_at?: string | null
   estimated_weight_kg: number
   untouched_confirmed: boolean
   handling_history_confirmed?: boolean
@@ -156,6 +159,7 @@ export type DemoJob = {
   halal_status: string
   pickup_location: string
   estimated_pickup_at?: string | null
+  venue_pickup_deadline?: string | null
   pickup_location_coordinates?: { latitude: number; longitude: number } | null
   remaining_safe_seconds: number
   clock_speed: number
@@ -260,6 +264,25 @@ export type FoodEvent = {
     created_at: string
     simulated: true
   }
+}
+
+export type FoodSafetyEstimate = {
+  remaining_seconds: number
+  remaining_minutes: number
+  venue_pickup_deadline: string
+  food_cooked_at: string
+  venue_setting: 'indoor' | 'outdoor'
+  food_category: 'cooked_perishable' | 'low_risk'
+  ambient_temperature_c: number
+  temperature_source: string
+  max_window_minutes: number
+  eligible_for_donation: boolean
+  pickup_eta_minutes: number
+  pickup_eta_fits: boolean
+  recommendation: 'estimate_elapsed' | 'pickup_estimate_available' | 'no_off_site_pickup'
+  policy: string
+  assumed: boolean
+  disclaimer: string
 }
 
 export type EventAnalysis = {

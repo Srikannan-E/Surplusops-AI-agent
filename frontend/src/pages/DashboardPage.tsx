@@ -68,12 +68,11 @@ export function DashboardPage() {
     ].includes(event.event_type),
   )
   const timerStopped = Boolean(stoppedEvent)
-  const timerOrigin = session.intake_confirmed_at ? new Date(session.intake_confirmed_at).getTime() : 0
+  const deadlineMs = Date.parse(session.collection_deadline)
   const timerEnd = stoppedEvent ? new Date(stoppedEvent.created_at).getTime() : now
-  const secondsElapsed = timerOrigin
-    ? Math.max(0, Math.floor((timerEnd - timerOrigin) / 1000))
+  const secondsLeft = Number.isFinite(deadlineMs)
+    ? Math.max(0, Math.floor((deadlineMs - timerEnd) / 1000))
     : 0
-  const secondsLeft = Math.max(0, session.remaining_safe_minutes * 60 - secondsElapsed)
   const minutesLeft = Math.ceil(secondsLeft / 60)
   const countdown = `${String(Math.floor(secondsLeft / 3600)).padStart(2, '0')}:${String(Math.floor((secondsLeft % 3600) / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`
   const handoverLocked = events.some((event) => event.event_type === 'HANDOVER_CONFIRMED')
@@ -107,7 +106,7 @@ export function DashboardPage() {
         <div>
           <div className="eyebrow">SafiOps / Plan dashboard</div>
           <h1>Extra-food plan</h1>
-          <p className="subtitle">The agent suggests next steps. Fixed demo checks apply, and people confirm food details, pickup, and delivery.</p>
+          <p className="subtitle">The agent suggests next steps. Venue staff provide the latest pickup time; people confirm food details, pickup, and delivery.</p>
         </div>
         <StatusPill tone="simulated">DEMO ONLY</StatusPill>
       </div>
@@ -119,9 +118,9 @@ export function DashboardPage() {
 
       <div className="command-summary">
         <section className="panel countdown-panel">
-          <div className="eyebrow">{timerStopped ? 'Plan timer · stopped' : 'Demo time remaining'}</div>
-          <div className={`countdown-large${minutesLeft <= 30 ? ' warning' : ''}`} aria-live="polite">{countdown}</div>
-          <p className="panel-description">This demo timer is not a food-safety decision.</p>
+          <div className="eyebrow">{timerStopped ? 'Pickup cutoff timer · stopped' : 'Time until venue pickup cutoff'}</div>
+          <div className={`countdown-large${minutesLeft <= 30 ? ' warning' : ''}`} aria-live="polite">{session.collection_deadline ? countdown : 'Not set'}</div>
+          <p className="panel-description">This venue-provided cutoff is not a validated food-safety limit.</p>
           <span className="small-mono">BATCH {session.batch_id}</span>
         </section>
         <section className="panel">

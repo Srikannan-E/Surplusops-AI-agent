@@ -65,11 +65,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             "checked_at": _string,
             "source": _string,
             "message": _string,
-        }), False, False, False, "Fetch live ambient conditions; never changes the policy window."),
-        ToolDefinition("compute_safe_window", _object_schema({"minutes": _number, "policy": _string}), _object_schema({"remaining_minutes": _number, "source": _string}), False, False, False, "Compute time using deterministic policy constants."),
+        }), False, False, False, "Fetch live outdoor conditions for the clearly labelled prototype time estimate."),
+        ToolDefinition("compute_safe_window", _object_schema({"minutes": _number, "policy": _string}), _object_schema({"remaining_minutes": _number, "source": _string}), False, False, False, "Calculate the prototype food-time estimate from cooked time, venue setting, and food type."),
         ToolDefinition("rank_recipients", _object_schema({"recipient_names": _array}), _object_schema({"ranked": _array}), False, True, False, "Rank eligible simulated destinations."),
-        ToolDefinition("estimate_eta", _object_schema({"origin": _array, "destination": _array}), _object_schema({"minutes": _number, "method": _string}), False, False, False, "Estimate route time with a straight-line fallback."),
-        ToolDefinition("send_offer", _object_schema({"recipient": _string, "untouched_confirmed": _bool, "confirmed_items": _array, "remaining_minutes": _number, "pickup_eta_minutes": _number, "estimated_pickup_at": _string, "safe_window_remaining_seconds": _number, "safe_window_expires_at": _string, "demo_clock_speed": _number}), _object_schema({"status": _string}), True, True, True, "Send a simulated offer with estimated pickup and safe-window timing; recipient decision is a human portal action."),
+        ToolDefinition("estimate_eta", _object_schema({"origin": _array, "destination": _array}), _object_schema({"minutes": _number, "method": _string}), False, False, False, "Estimate route time only when verified origin and recipient coordinates are available; otherwise label the demo estimate."),
+        ToolDefinition("send_offer", _object_schema({"recipient": _string, "untouched_confirmed": _bool, "confirmed_items": _array, "remaining_minutes": _number, "pickup_eta_minutes": _number, "estimated_pickup_at": _string, "safe_window_remaining_seconds": _number, "safe_window_expires_at": _string, "demo_clock_speed": _number}), _object_schema({"status": _string}), True, True, True, "Send a simulated offer only when the remaining prototype food-time estimate covers estimated pickup; recipient decision is a human portal action."),
         ToolDefinition("replan", _object_schema({"reason": _string, "remaining_minutes": _number}), _object_schema({"next_action": _string}), False, True, False, "Choose the next safe ladder destination deterministically."),
         ToolDefinition("generate_handover_codes", _object_schema({"batch_id": _string}), _object_schema({"codes_generated": _bool}), True, True, True, "Create demo-only custody codes."),
         ToolDefinition("record_handover", _object_schema({"stage": _string, "temperature_c": _number}), _object_schema({"recorded": _bool}), True, True, True, "Record an explicitly entered custody measurement."),
@@ -142,11 +142,11 @@ def policy_gate(
         if not proposed_items or any(item not in confirmed_items for item in proposed_items):
             raise PolicyBlocked("Offer includes an item that is not confirmed on this event menu.")
         pickup_eta = float(inputs.get("pickup_eta_minutes", 20))
-        safety_buffer = float(inputs.get("safety_buffer_minutes", 15))
+        safety_buffer = float(inputs.get("safety_buffer_minutes", 0))
         if remaining_minutes <= 0 or inputs.get("remaining_minutes", remaining_minutes) <= 0:
-            raise PolicyBlocked("The safe window has expired.")
+            raise PolicyBlocked("The prototype food-time estimate has elapsed.")
         if pickup_eta + safety_buffer > remaining_minutes:
-            raise PolicyBlocked("The safe window cannot cover pickup ETA and safety buffer.")
+            raise PolicyBlocked("The estimated pickup would take longer than the remaining prototype food-time estimate.")
     # Transport mode gate: never offer to a recipient with transport_mode = none
     if name in {"send_offer", "confirm_transport"}:
         transport_mode = inputs.get("transport_mode", "partner_vehicle")
@@ -164,10 +164,10 @@ def policy_gate(
     # ETA + buffer gate per allocation
     if name == "confirm_transport":
         eta_min = float(inputs.get("eta_min", 0))
-        buffer = float(inputs.get("safety_buffer_minutes", 15))
+        buffer = float(inputs.get("safety_buffer_minutes", 0))
         if remaining_minutes > 0 and eta_min + buffer > remaining_minutes:
             raise PolicyBlocked(
-                f"ETA ({eta_min} min) plus safety buffer ({buffer} min) exceeds remaining safe window ({remaining_minutes:.0f} min)."
+                f"ETA ({eta_min} min) exceeds time remaining in the prototype estimate ({remaining_minutes:.0f} min)."
             )
     # Quantity gates
     if name in {"split_allocation", "compute_residual"} or inputs.get("allocation_qty_kg") is not None:
@@ -626,16 +626,16 @@ def execute_tool(name: str, inputs: dict[str, Any], context: dict[str, Any]) -> 
                 "conditions": _weather_condition(int(current["weather_code"])),
                 "checked_at": current["time"],
                 "source": "Open-Meteo live conditions",
-                "message": "Weather is context only; deterministic food-safety rules set the safe window.",
+                "message": "Live outdoor temperature is available for the prototype estimate; it is not an official food-safety determination.",
             }
         except (OSError, KeyError, TypeError, ValueError, urllib.error.URLError):
             return {
                 "available": False,
                 "source": "Open-Meteo",
-                "message": "Live weather could not be reached. No weather value was assumed; deterministic safety rules remain in force.",
+                "message": "Live outdoor temperature could not be reached. No outdoor estimate was made.",
             }
     if name == "compute_safe_window":
-        return {"remaining_minutes": max(0, float(inputs.get("minutes", 60))), "source": "deterministic policy"}
+        return {"remaining_minutes": max(0, float(inputs.get("minutes", 0))), "source": "prototype temperature-time estimate"}
     if name == "rank_recipients":
         from app.domain.recipients import rank_recipients
         categories = inputs.get("item_categories", [])
@@ -643,13 +643,21 @@ def execute_tool(name: str, inputs: dict[str, Any], context: dict[str, Any]) -> 
         ranked = rank_recipients(weight_kg, categories) if categories else rank_recipients(weight_kg, ["hot", "chilled", "ambient", "packaged"])
         return {"ranked": [recipient.name for recipient in ranked], "recipient_ids": [recipient.id for recipient in ranked], "assumed": True}
     if name == "estimate_eta":
-        origin = inputs.get("origin", [55.2708, 25.2048])
-        destination = inputs.get("destination", [55.31, 25.22])
+        origin = inputs.get("origin")
+        destination = inputs.get("destination")
+        valid_coordinates = all(
+            isinstance(point, (list, tuple))
+            and len(point) == 2
+            and all(isinstance(value, (int, float)) for value in point)
+            for point in (origin, destination)
+        )
+        if not valid_coordinates:
+            return {"minutes": 20, "method": "demo estimate; verified recipient coordinates unavailable"}
         try:
             route = _request_json(f"https://router.project-osrm.org/route/v1/driving/{origin[0]},{origin[1]};{destination[0]},{destination[1]}?overview=false")
             return {"minutes": route["routes"][0]["duration"] / 60, "method": "OSRM"}
         except (OSError, KeyError, IndexError, ValueError, urllib.error.URLError):
-            return {"minutes": 20, "method": "straight-line estimate fallback"}
+            return {"minutes": 20, "method": "demo estimate; route lookup unavailable"}
     if name == "send_offer":
         return {"status": "OFFERING", "recipient": inputs.get("recipient", "Food Bank"), "simulated": True}
     if name == "replan":

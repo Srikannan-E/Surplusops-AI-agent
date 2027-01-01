@@ -1,4 +1,4 @@
-import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, HotelRecordData, JobCommandType, PortalRecord, RescueResult, ServiceId, SimulationEvent } from '../types'
+import type { AuditSummary, DemoJob, EventAnalysis, FoodEvent, FoodSafetyEstimate, HotelRecordData, JobCommandType, PortalRecord, RescueResult, ServiceId, SimulationEvent } from '../types'
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1'])
 
@@ -162,6 +162,10 @@ function portalAuthorizationHeaders(batchId: string, scope: string): Record<stri
   return {}
 }
 
+export function hasPortalCapability(batchId: string, scope: string): boolean {
+  return Boolean(portalAuthorizationHeaders(batchId, scope).Authorization)
+}
+
 function jobAuthorizationHeaders(batchId: string): Record<string, string> {
   const sharedCapability = linkedCapability(batchId)
   if (sharedCapability) {
@@ -267,6 +271,19 @@ export function getActiveJob() {
 
 export function getFoodEvents() {
   return request<FoodEvent[]>('/api/events')
+}
+
+export function getFoodSafetyEstimate(payload: {
+  food_cooked_at: string
+  venue_setting: 'indoor' | 'outdoor'
+  food_category: 'cooked_perishable' | 'low_risk'
+  latitude?: number
+  longitude?: number
+}) {
+  return request<FoodSafetyEstimate>('/api/demo/safety-estimate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
 
 export function extractEventMenu(payload: { text?: string; filename: string; content_type: string; file_base64?: string }) {

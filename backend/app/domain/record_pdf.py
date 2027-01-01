@@ -694,9 +694,10 @@ def _v2_human(value: Any) -> str:
         "manual": "Manual decision",
         "donated": "Donated",
         "composted": "Composted",
-        "window_expired": "The collection window expired",
-        "safe_window_expired": "The collection window expired",
-        "organiser_approved_compost_after_safe_window_expiry": "The organiser approved compost collection after the collection window expired",
+        "window_expired": "The prototype time estimate elapsed",
+        "safe_window_expired": "The prototype time estimate elapsed",
+        "venue_pickup_deadline_passed": "The pickup time estimate elapsed",
+        "organiser_approved_compost_after_safe_window_expiry": "The organiser approved compost collection after the prototype estimate elapsed",
         "no_recipient_accepted": "No recipient accepted the food",
         "marked_unsafe_by_chef": "The kitchen marked the food as unsafe",
         "all_recipients_declined": "All recipients declined",
@@ -753,7 +754,7 @@ def _v2_timeline(record: RecordData, font: str) -> Table:
     readable = {
         "CHEF_CONFIRMED": "Kitchen confirmed the food and handling details",
         "POLICY_BLOCK": "A safety rule blocked the proposed plan",
-        "WINDOW_EXPIRED": "The estimated collection window expired",
+        "WINDOW_EXPIRED": "The prototype time estimate elapsed; human-food pickup stopped",
         "WINDOW_EXPIRED_DECISION": "The organiser chose the next safe step",
         "OFFER_ACCEPTED": "A recipient accepted the offer",
         "COMPOST_CONFIRMED": "Compost collection was confirmed",
@@ -888,7 +889,7 @@ def _render_pdf_v2(record: RecordData, font: str) -> bytes:
     if not totals.get("reconciles"):
         warnings.append("TOTALS DO NOT RECONCILE")
     if record.time_and_safety.get("window_expired") is True:
-        warnings.append("FOOD SAFETY WINDOW EXPIRED")
+        warnings.append("VENUE PICKUP DEADLINE PASSED")
     if warnings:
         warning = Paragraph(
             _escape("  •  ".join(warnings)),
@@ -941,6 +942,13 @@ def _render_pdf_v2(record: RecordData, font: str) -> bytes:
     ])) or "Not recorded"
     if safety.get("window_expired") is True:
         window_text += " · Expired"
+    setting = _v2_human(safety.get("venue_setting"))
+    category = _v2_human(safety.get("food_category"))
+    time_limit = safety.get("prototype_time_limit_minutes")
+    estimate_details = f"{setting} · {category}"
+    if isinstance(time_limit, (int, float)):
+        estimate_details += f" · {time_limit / 60:g} hour limit"
+    estimate_details += f" · {window_text}"
     threshold = safety.get("human_alert_threshold")
     escalation = _v2_human(threshold)
     if safety.get("human_alert_at") not in (None, "not recorded"):
@@ -950,7 +958,7 @@ def _render_pdf_v2(record: RecordData, font: str) -> bytes:
         ("FOOD-ONLY PHOTOS", str(confirmations.get("food_photo_count", "—"))),
         ("UNTOUCHED, BACK-OF-HOUSE", _v2_human(confirmations.get("untouched_never_served_back_of_house"))),
         ("AMBIENT TEMPERATURE", temperature_text),
-        ("DEMO TIME WINDOW", window_text),
+        ("PROTOTYPE TIME ESTIMATE", estimate_details),
         ("ESCALATION TRIGGER", escalation),
     ]
     safety_grid = [

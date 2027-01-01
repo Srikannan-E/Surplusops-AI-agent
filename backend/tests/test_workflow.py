@@ -1,6 +1,7 @@
 import base64
 import asyncio
 import tempfile
+import time
 import unittest
 from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from app.ai.judgement import PartnerReply, SurpriseUpdate
 from app.graph.workflow import run_rescue
 from app.main import _append_job_event, _record_tool_call, _remaining_seconds, _safe_window_context, _save_scheduler_snapshot, _seed_demo_event, app
 import app.main as main_app
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
@@ -683,8 +685,16 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(inputs["demo_clock_speed"], 1)
     def job_command(self, batch_id, key, command_type, actor, payload=None):
         command_payload = dict(payload or {})
-        if command_type == "CHEF_CONFIRMED" and command_payload.get("untouched_confirmed") is True:
-            command_payload.setdefault("handling_history_confirmed", True)
+        if command_type == "CHEF_CONFIRMED":
+            command_payload.setdefault(
+                "cooked_at",
+                (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat(),
+            )
+            command_payload.setdefault("venue_setting", "indoor")
+            command_payload.setdefault("food_category", "cooked_perishable")
+            command_payload.setdefault("pickup_plan_confirmed", True)
+            if command_payload.get("untouched_confirmed") is True:
+                command_payload.setdefault("handling_history_confirmed", True)
         if command_type == "PICKUP_CONFIRMED":
             details = self.client.get(
                 f"/api/jobs/{batch_id}/handover-credentials",
@@ -749,13 +759,17 @@ class RescueWorkflowTests(unittest.TestCase):
             "halal_status": "verified_by_venue",
             "remaining_safe_minutes": 120,
             "pickup_eta_minutes": 25,
-            "safety_buffer_minutes": 20,
+            "safety_buffer_minutes": 0,
             "food_bank_response": "accept",
             "charity_response": "accept",
             "pickup_location": "Test Hotel loading bay",
+            "cooked_at": (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat(),
+            "venue_setting": "indoor",
+            "food_category": "cooked_perishable",
             "food_bank_location": "Food bank hub (simulated)",
             "charity_location": "Registered charity hub (simulated)",
-            "collection_deadline": "2026-06-11T00:30",
+            "collection_deadline": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            "pickup_plan_confirmed": True,
         }
         values.update(overrides)
         return RescueRunRequest.model_validate(values)
@@ -907,6 +921,23 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(result["selected_recipient"], "reloop")
         self.assertEqual(storage.list_records("uae-food-bank"), [])
 
+    def test_existing_rescue_uses_remaining_estimate_when_legacy_deadline_is_missing(self):
+        job = self.client.post("/api/jobs").json()
+        job.pop("venue_pickup_deadline", None)
+        job.update({
+            "remaining_safe_seconds": 90 * 60,
+            "clock_anchor": datetime.now(timezone.utc).isoformat(),
+            "clock_speed": 1,
+            "untouched_confirmed": True,
+            "handling_history_confirmed": True,
+            "human_food_pickup_eligible": True,
+        })
+
+        result = main_app._run_existing_rescue(job, "accept", "accept")
+
+        self.assertTrue(result["safety_eligible"])
+        self.assertEqual(result["selected_recipient"], "uae-food-bank")
+
     def test_event_catalog_photo_analysis_and_agent_tool_trace(self):
         _seed_demo_event()
         seeded_event = storage.get_food_event("event-demo-banquet")
@@ -971,23 +1002,22 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(job["token_usage"]["calls"], 1)
         self.assertTrue(any(event["type"] == "FALLBACK" for event in job["events"]))
 
-    def test_missing_event_cooked_time_does_not_use_old_scheduled_start(self):
+    def test_missing_event_cooked_time_is_rejected_instead_of_using_scheduled_start(self):
         job = self.client.get("/api/jobs/active").json()
-        job["rescue_started_at"] = datetime.now(timezone.utc).isoformat()
+        start = datetime.now(timezone.utc)
+        job["rescue_started_at"] = start.isoformat()
+        job["venue_setting"] = "indoor"
+        job["food_category"] = "cooked_perishable"
         old_event = {
             "start": "2026-11-16T18:00:00+04:00",
             "cooked_at": None,
         }
-        main_app._initialize_safe_window(job, old_event, {"available": False})
-
-        self.assertEqual(job["remaining_safe_seconds"], 3600)
-        computed = next(
-            event for event in storage.list_events(job["batch_id"])
-            if event["event_type"] == "WINDOW_COMPUTED"
-        )
-        payload = computed["metadata"]["payload"]
-        self.assertTrue(payload["cooked_time_missing"])
-        self.assertEqual(payload["reference_source"], "confirmation_time_assumed")
+        with self.assertRaisesRegex(HTTPException, "valid food cooked time"):
+            main_app._initialize_safe_window(job, old_event, {"available": False})
+        self.assertFalse(any(
+            event["event_type"] == "WINDOW_COMPUTED"
+            for event in storage.list_events(job["batch_id"])
+        ))
 
     def test_quick_food_photo_fails_clearly_without_vision_provider(self):
         active_job = self.client.get("/api/jobs/active").json()
@@ -1181,6 +1211,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(outcome.status_code, 200)
 
         with patch.object(main_app, "_validate_food_description_with_ai"):
+            cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=156)).isoformat()
             confirmed = self.job_command(
                 batch_id,
                 "description-intake-confirmation",
@@ -1194,12 +1225,73 @@ class RescueWorkflowTests(unittest.TestCase):
                     "untouched_confirmed": True,
                     "handling_history_confirmed": True,
                     "estimated_weight_kg": 8,
+                    "cooked_at": cooked_at,
                 },
             )
 
         self.assertEqual(confirmed.status_code, 200)
         self.assertEqual(confirmed.json()["status"], "OFFERING")
         self.assertEqual(confirmed.json()["food_summary"], "Three trays of rice remain in the back of house.")
+        window = next(event for event in confirmed.json()["events"] if event["type"] == "WINDOW_COMPUTED")
+        self.assertGreaterEqual(window["payload"]["remaining_seconds"], 83 * 60)
+        offer = next(event for event in confirmed.json()["events"] if event["type"] == "OFFER_SENT")
+        self.assertEqual(offer["payload"]["recipient_id"], "recipient-food-bank")
+        requests = [
+            record for record in storage.list_records("uae-food-bank")
+            if record["payload"].get("request_type") == "food_donation_request"
+        ]
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["status"], "SIMULATED_REQUESTED")
+        self.assertEqual(requests[0]["payload"]["items"], ["Vegetable biryani"])
+        self.assertEqual(requests[0]["payload"]["pickup_location"], event["pickup_location"] or event["venue"])
+        self.assertTrue(requests[0]["payload"]["estimated_pickup_at"])
+        inbox = self.client.get(
+            "/api/services/uae-food-bank/requests",
+            params={"batch_id": batch_id},
+        )
+        self.assertEqual(inbox.status_code, 200)
+        self.assertEqual(inbox.json()[0]["payload"]["request_type"], "food_donation_request")
+
+    def test_explicit_saved_menu_selection_does_not_require_photo_or_description(self):
+        _seed_demo_event()
+        event = storage.get_food_event("event-demo-banquet")
+        event["start"] = datetime.now(timezone.utc).isoformat()
+        event["end"] = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+        storage.save_food_event(event["id"], event)
+        selected = self.client.post(f"/api/events/{event['id']}/select").json()
+        batch_id = selected["batch_id"]
+        outcome = self.job_command(
+            batch_id,
+            "menu-selection-intake-outcome",
+            "END_OF_SERVICE_CONFIRMED",
+            "chef",
+            {"outcome": "some_left"},
+        )
+        self.assertEqual(outcome.status_code, 200)
+
+        cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=156)).isoformat()
+        confirmed = self.job_command(
+            batch_id,
+            "menu-selection-intake-confirmation",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Vegetable biryani"],
+                "photo_name": "menu-selection",
+                "intake_method": "menu_selection",
+                "food_description": "Vegetable biryani",
+                "untouched_confirmed": True,
+                "handling_history_confirmed": True,
+                "estimated_weight_kg": 8,
+                "cooked_at": cooked_at,
+            },
+        )
+
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["status"], "OFFERING")
+        self.assertEqual(confirmed.json()["dishes"], ["Vegetable biryani"])
+        self.assertEqual(confirmed.json()["contact"], event["contact"])
+        self.assertEqual(confirmed.json()["cooked_at"], cooked_at)
 
     def test_unknown_safety_details_are_acknowledged_and_route_to_safety_fallback(self):
         _seed_demo_event()
@@ -1218,6 +1310,7 @@ class RescueWorkflowTests(unittest.TestCase):
         )
 
         with patch.object(main_app, "_validate_food_description_with_ai"):
+            cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=156)).isoformat()
             confirmed = self.job_command(
                 batch_id,
                 "unknown-safety-confirmation",
@@ -1231,12 +1324,18 @@ class RescueWorkflowTests(unittest.TestCase):
                     "untouched_confirmed": False,
                     "handling_history_confirmed": False,
                     "estimated_weight_kg": 8,
+                    "cooked_at": cooked_at,
                 },
             )
 
         self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()["status"], "COMPOST_REQUESTED")
         job_events = confirmed.json()["events"]
         self.assertTrue(any(event["type"] == "SAFETY_DETAILS_NOT_PROVIDED" for event in job_events))
+        window = next(event for event in job_events if event["type"] == "WINDOW_COMPUTED")
+        self.assertGreaterEqual(window["payload"]["remaining_seconds"], 83 * 60)
+        fallback = next(event for event in job_events if event["type"] == "COMPOST_REQUESTED")
+        self.assertEqual(fallback["payload"]["reason"], "Untouched/unserved status was not confirmed.")
         self.assertFalse(confirmed.json()["untouched_confirmed"])
         self.assertFalse(confirmed.json()["handling_history_confirmed"])
         acknowledgements = self.client.get("/api/services/uae-food-bank/requests").json()
@@ -1519,7 +1618,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertFalse(result["available"])
         self.assertNotIn("temperature_c", result)
         self.assertEqual(result["source"], "Open-Meteo")
-        self.assertIn("No weather value was assumed", result["message"])
+        self.assertIn("No outdoor estimate was made", result["message"])
 
     def test_weather_tool_does_not_assume_default_coordinates(self):
         result = execute_tool("get_weather", {}, {})
@@ -1641,7 +1740,7 @@ class RescueWorkflowTests(unittest.TestCase):
         created = self.client.post("/api/events", json=payload)
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["id"], payload["id"])
-        self.assertTrue(created.json()["cooked_at"])
+        self.assertIsNone(created.json()["cooked_at"])
         self.assertEqual(created.json()["food_bank_notice"]["status"], "SIMULATED_EVENT_NOTICE_SENT")
         self.assertTrue(created.json()["food_bank_notice"]["simulated"])
         saved = self.client.get("/api/events").json()
@@ -1842,7 +1941,10 @@ class RescueWorkflowTests(unittest.TestCase):
 
     def test_legacy_event_cooked_time_is_not_replaced_with_scheduled_start(self):
         job = self.client.get("/api/jobs/active").json()
-        job["rescue_started_at"] = datetime.now(timezone.utc).isoformat()
+        start = datetime.now(timezone.utc)
+        job["rescue_started_at"] = start.isoformat()
+        job["venue_setting"] = "indoor"
+        job["food_category"] = "cooked_perishable"
         cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
         main_app._initialize_safe_window(
             job,
@@ -1850,14 +1952,15 @@ class RescueWorkflowTests(unittest.TestCase):
             {"available": False},
         )
 
-        self.assertIn(job["remaining_safe_seconds"], {40 * 60, 40 * 60 + 1})
+        expected_deadline = datetime.fromisoformat(cooked_at) + timedelta(hours=4)
+        self.assertGreaterEqual(job["remaining_safe_seconds"], 220 * 60 - 1)
         computed = next(
             event for event in storage.list_events(job["batch_id"])
             if event["event_type"] == "WINDOW_COMPUTED"
         )
         payload = computed["metadata"]["payload"]
         self.assertEqual(payload["food_cooked_at"], cooked_at)
-        self.assertEqual(payload["reference_source"], "recorded_cooked_time")
+        self.assertEqual(payload["venue_pickup_deadline"], expected_deadline.isoformat())
 
     def test_quick_rescue_uses_entered_details_without_event_menu(self):
         job = self.client.get("/api/jobs/active").json()
@@ -1893,6 +1996,93 @@ class RescueWorkflowTests(unittest.TestCase):
         computed_window = next(event for event in response.json()["events"] if event["type"] == "WINDOW_COMPUTED")
         self.assertEqual(computed_window["payload"]["food_cooked_at"], cooked_at)
         self.assertEqual(response.json()["status"], "OFFERING")
+
+    def test_staff_must_confirm_pickup_plan_before_any_offer(self):
+        job = self.client.post("/api/jobs").json()
+        response = self.job_command(
+            job["batch_id"],
+            "pickup-plan-unconfirmed-01",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Biryani"],
+                "untouched_confirmed": True,
+                "handling_history_confirmed": True,
+                "estimated_weight_kg": 10,
+                "pickup_plan_confirmed": False,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        current = self.client.get(f"/api/jobs/{job['batch_id']}").json()
+        self.assertEqual(current["status"], "DRAFT")
+        self.assertFalse(any(event["type"] == "OFFER_SENT" for event in current["events"]))
+
+    def test_offer_is_blocked_when_less_than_one_hour_remains_in_prototype_estimate(self):
+        job = self.client.post("/api/jobs").json()
+        cooked_at = (datetime.now(timezone.utc) - timedelta(hours=3, minutes=10)).isoformat()
+        response = self.job_command(
+            job["batch_id"],
+            "pickup-plan-eta-too-late-01",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Biryani"],
+                "untouched_confirmed": True,
+                "handling_history_confirmed": True,
+                "estimated_weight_kg": 10,
+                "cooked_at": cooked_at,
+                "pickup_plan_confirmed": True,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        current = response.json()
+        self.assertEqual(current["status"], "HUMAN_TAKEOVER")
+        self.assertFalse(any(event["type"] == "OFFER_SENT" for event in current["events"]))
+        self.assertFalse(any(event["type"] == "COMPOST_REQUESTED" for event in current["events"]))
+
+    def test_safety_estimate_endpoint_uses_indoor_assumption_and_fails_closed_outdoors(self):
+        cooked_at = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        indoor = self.client.post("/api/demo/safety-estimate", json={
+            "food_cooked_at": cooked_at,
+            "venue_setting": "indoor",
+            "food_category": "cooked_perishable",
+        })
+        self.assertEqual(indoor.status_code, 200, indoor.text)
+        self.assertEqual(indoor.json()["ambient_temperature_c"], 23)
+        self.assertTrue(indoor.json()["pickup_eta_fits"])
+
+        outdoor = self.client.post("/api/demo/safety-estimate", json={
+            "food_cooked_at": cooked_at,
+            "venue_setting": "outdoor",
+            "food_category": "cooked_perishable",
+        })
+        self.assertEqual(outdoor.status_code, 422)
+        self.assertIn("coordinates", outdoor.json()["detail"].lower())
+
+    def test_job_api_countdown_advances_for_active_rescue(self):
+        created = self.client.post("/api/jobs").json()
+        job = storage.get_job(created["batch_id"])
+        self.assertIsNotNone(job)
+        job.update({
+            "status": "OFFERING",
+            "remaining_safe_seconds": 3600,
+            "clock_speed": 60,
+            "clock_anchor": datetime.now(timezone.utc).isoformat(),
+            "clock_stopped_at": None,
+        })
+        storage.save_job(created["batch_id"], job)
+
+        first = self.client.get(f"/api/jobs/{created['batch_id']}").json()
+        time.sleep(0.1)
+        second = self.client.get(f"/api/jobs/{created['batch_id']}").json()
+
+        self.assertGreater(first["remaining_safe_seconds"], second["remaining_safe_seconds"])
+        self.assertGreater(
+            datetime.fromisoformat(second["server_time"]),
+            datetime.fromisoformat(first["server_time"]),
+        )
 
     def test_compost_partner_accepts_and_schedules_before_collection_code(self):
         job = self.client.get("/api/jobs/active").json()
@@ -2119,6 +2309,28 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(second.status_code, 409)
         self.assertEqual(len(storage.list_records("collecteroo")), 1)
 
+    def test_legacy_rescue_endpoint_requires_staff_pickup_confirmation(self):
+        request = self.make_request(
+            batch_id="TEST-LEGACY-UNCONFIRMED-001",
+            pickup_plan_confirmed=False,
+        )
+
+        response = self.client.post("/api/demo/rescue", json=request.model_dump())
+
+        self.assertEqual(response.status_code, 422)
+
+    def test_legacy_rescue_endpoint_uses_server_demo_eta_not_client_value(self):
+        request = self.make_request(
+            batch_id="TEST-LEGACY-ETA-001",
+            pickup_eta_minutes=0,
+            cooked_at=(datetime.now(timezone.utc) - timedelta(hours=3, minutes=10)).isoformat(),
+        )
+
+        response = self.client.post("/api/demo/rescue", json=request.model_dump())
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("prototype estimate does not allow", response.json()["detail"].lower())
+
     def test_unconfirmed_intake_is_logged_and_routed_to_compost(self):
         batch_id = "TEST-UNCONFIRMED-001"
         intake = self.client.post(
@@ -2296,6 +2508,16 @@ class RescueWorkflowTests(unittest.TestCase):
         early_delivery_pin = self.client.get(f"/api/jobs/{batch_id}/recipient-delivery-pin")
         self.assertEqual(early_delivery_pin.status_code, 409)
 
+        wrong_pickup_code = self.job_command(
+            batch_id,
+            "driver-pickup-delivery-pin-01",
+            "PICKUP_CONFIRMED",
+            "driver",
+            {"temperature_c": 4.2, "pickup_code": delivery_pin},
+        )
+        self.assertEqual(wrong_pickup_code.status_code, 422)
+        self.assertEqual(self.client.get(f"/api/jobs/{batch_id}").json()["status"], "ACCEPTED")
+
         pickup = self.job_command(
             batch_id,
             "driver-pickup-01",
@@ -2309,6 +2531,16 @@ class RescueWorkflowTests(unittest.TestCase):
         recipient_pin = self.client.get(f"/api/jobs/{batch_id}/recipient-delivery-pin")
         self.assertEqual(recipient_pin.status_code, 200)
         self.assertEqual(recipient_pin.json(), {"delivery_pin": delivery_pin})
+        wrong_delivery_pin = self.job_command(
+            batch_id,
+            "driver-delivery-pickup-code-01",
+            "DELIVERY_CONFIRMED",
+            "driver",
+            {"pin": pickup_code},
+        )
+        self.assertEqual(wrong_delivery_pin.status_code, 422)
+        self.assertEqual(self.client.get(f"/api/jobs/{batch_id}").json()["status"], "PICKED_UP")
+
         delivery = self.job_command(
             batch_id,
             "driver-delivery-01",
@@ -2568,7 +2800,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(response.json()["status"], "COMPOST_REQUESTED")
         accepted = next(event for event in response.json()["events"] if event["type"] == "OFFER_ACCEPTED")
         self.assertTrue(accepted["payload"]["agent_rejected"])
-        self.assertIn("Safe window", accepted["payload"]["reason"])
+        self.assertIn("prototype time estimate", accepted["payload"]["reason"])
         cancellation = next(event for event in response.json()["events"] if event["type"] == "RESCUE_PLAN_CANCELLED")
         self.assertIn("Food Bank accepted", cancellation["payload"]["message"])
         self.assertEqual(
@@ -2714,6 +2946,10 @@ class AllocationTests(unittest.TestCase):
                     "untouched_confirmed": True,
                     "handling_history_confirmed": True,
                     "estimated_weight_kg": weight_kg,
+                    "cooked_at": (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat(),
+                    "venue_setting": "indoor",
+                    "food_category": "cooked_perishable",
+                    "pickup_plan_confirmed": True,
                 },
                 "idempotency_key": f"chef-{batch_id}",
             },

@@ -1377,6 +1377,17 @@ button:disabled {
   background: #fff;
 }
 
+.portal-service-name {
+  color: #17241f;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.portal-access-notice {
+  margin: 0 16px 12px;
+}
+
 .portal-header-badges {
   display: flex;
   flex-wrap: wrap;
@@ -1611,11 +1622,6 @@ button:disabled {
   color: var(--green);
 }
 
-.stop-state .state-symbol {
-  background: var(--red-soft);
-  color: var(--red);
-}
-
 .portal-state-card h2 {
   margin: 0 0 6px;
   font-size: 17px;
@@ -1781,40 +1787,42 @@ button:disabled {
   outline: 2px solid rgb(23 104 68 / 20%);
 }
 
-.stop-state {
+.stopped-state,
+.safety-hold-state {
   padding: 20px 12px;
-  border: 1px solid #e8aaa4;
+  border: 1px solid #d6dfd8;
   border-radius: 10px;
-  background: var(--red-soft);
-  color: #882b25;
+  background: #f7f9f7;
+  color: var(--ink);
   text-align: center;
 }
 
-.stop-icon {
-  display: inline-grid;
-  min-width: 58px;
-  height: 28px;
-  place-items: center;
-  margin-bottom: 7px;
-  border-radius: 5px;
-  background: #a93630;
-  color: white;
-  font-size: 11px;
-  font-weight: 850;
-  letter-spacing: .1em;
+.stopped-state .state-symbol,
+.safety-hold-state .state-symbol {
+  background: #edf1ed;
+  color: #55645a;
 }
 
-.stop-state h2 {
+.stopped-state h2,
+.safety-hold-state h2 {
   margin: 4px 0;
-  color: #882b25;
   font-size: 16px;
 }
 
-.stop-state p {
+.stopped-state p,
+.safety-hold-state p {
   margin: 0;
-  color: #784b47;
+  color: var(--muted);
   font-size: 10px;
   line-height: 1.55;
+}
+
+.safety-hold-state .offer-data {
+  text-align: left;
+}
+
+.safety-hold-state .portal-caveat {
+  margin-top: 12px;
 }
 
 .driver-stop {
@@ -9968,7 +9976,8 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 .portal-screen .portal-state-card .status-pill,
 .portal-screen .event-notice-card small,
 .portal-screen .compost-progress li,
-.portal-screen .stop-state p {
+.portal-screen .stopped-state p,
+.portal-screen .safety-hold-state p {
   font-size: 14px;
 }
 
@@ -10031,5 +10040,65 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 @media (max-width: 540px) {
   .portal-screen .offer-data strong {
     font-size: 13px;
+  }
+}
+
+.safety-confirmation-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.safety-confirmation-fields .voice-menu-dishes {
+  margin: 0;
+}
+
+.food-details-confirmation {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.food-details-confirmation input {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  accent-color: #176844;
+}
+
+.food-details-confirmation input:focus-visible {
+  outline: 3px solid #176844;
+  outline-offset: 3px;
+}
+
+.safety-estimate-error {
+  margin: 0;
+  color: #a12622;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.safety-fallback-reason {
+  margin: 4px 0 0;
+  color: #7f3b16;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.simple-intake > .confirm-home-button {
+  width: auto;
+  justify-self: start;
+  min-width: 220px;
+  height: fit-content;
+}
+
+@media (max-width: 700px) {
+  .simple-intake > .confirm-home-button {
+    width: 100%;
+    justify-self: stretch;
   }
 }

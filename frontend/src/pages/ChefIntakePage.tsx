@@ -5,6 +5,14 @@ import { createDefaultSession, readDemoSession, rescuePayload, saveDemoSession }
 import type { DemoSession } from '../types'
 import { StatusPill } from '../components/StatusPill'
 
+function dateTimeLocalValue(value: string) {
+  if (!value) return ''
+  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(value)) return value.slice(0, 16)
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
 const menuTiles = [
   { name: 'Vegetable biryani', allergens: ['Dairy'], halal: 'Venue menu' },
   { name: 'Grilled chicken', allergens: [], halal: 'Venue menu' },
@@ -19,6 +27,7 @@ export function ChefIntakePage() {
   const [previewUrl, setPreviewUrl] = useState('')
   const [photoConfirmed, setPhotoConfirmed] = useState(false)
   const [untouched, setUntouched] = useState(() => session.untouched_confirmed)
+  const [pickupPlanConfirmed, setPickupPlanConfirmed] = useState(() => session.pickup_plan_confirmed)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -70,9 +79,14 @@ export function ChefIntakePage() {
   }
 
   async function submitIntake() {
-    if (!photo || !photoConfirmed || !untouched || session.selected_dishes.length === 0) return
+    const deadline = new Date(session.collection_deadline)
+    if (!photo || !photoConfirmed || !untouched || session.selected_dishes.length === 0
+      || !pickupPlanConfirmed || !Number.isFinite(deadline.getTime())
+      || deadline.getTime() - Date.now() < session.pickup_eta_minutes * 60_000) return
     const updated: DemoSession = {
       ...session,
+      collection_deadline: deadline.toISOString(),
+      pickup_plan_confirmed: true,
       photo_name: photo.name,
       untouched_confirmed: true,
       intake_confirmed: true,
@@ -109,6 +123,7 @@ export function ChefIntakePage() {
       intake_confirmed_at: new Date().toISOString(),
       food_bank_response: 'accept',
       charity_response: 'accept',
+      pickup_plan_confirmed: false,
       rescue_result: null,
     }
     setSaving(true)
@@ -140,10 +155,14 @@ export function ChefIntakePage() {
     setPreviewUrl('')
     setPhotoConfirmed(false)
     setUntouched(false)
+    setPickupPlanConfirmed(false)
     setError('')
   }
 
-  const ready = Boolean(photo && photoConfirmed && untouched && session.selected_dishes.length)
+  const cutoff = new Date(session.collection_deadline)
+  const pickupPlanFits = Number.isFinite(cutoff.getTime())
+    && cutoff.getTime() - Date.now() >= session.pickup_eta_minutes * 60_000
+  const ready = Boolean(photo && photoConfirmed && untouched && session.selected_dishes.length && pickupPlanConfirmed && pickupPlanFits)
 
   return (
     <>
@@ -210,6 +229,18 @@ export function ChefIntakePage() {
               <label htmlFor="pickup-location">Kitchen pickup location</label>
               <input id="pickup-location" value={session.pickup_location} onChange={(event) => update('pickup_location', event.target.value)} />
             </div>
+            <div className="field">
+              <label htmlFor="venue-pickup-deadline">Latest pickup time approved by the venue</label>
+              <input id="venue-pickup-deadline" type="datetime-local" value={dateTimeLocalValue(session.collection_deadline)} onChange={(event) => {
+                update('collection_deadline', event.target.value)
+                setPickupPlanConfirmed(false)
+                update('pickup_plan_confirmed', false)
+              }} />
+            </div>
+            <div className="notice" style={{ gridColumn: '1 / -1' }}>
+              <span aria-hidden="true">!</span>
+              <span>Pickup estimate: about {session.pickup_eta_minutes} minutes (demo estimate, not live routing). Confirm the venue cutoff and check that this estimate fits before sending an offer. Weather does not set the deadline.</span>
+            </div>
           </div>
         </section>
 
@@ -264,6 +295,13 @@ export function ChefIntakePage() {
               {untouched ? 'Unserved status confirmed' : 'Confirm food is unserved'}
             </button>
           </div>
+          <label className="tap-button">
+            <input checked={pickupPlanConfirmed} onChange={(event) => {
+              setPickupPlanConfirmed(event.target.checked)
+              update('pickup_plan_confirmed', event.target.checked)
+            }} type="checkbox" />
+            I confirm this venue-approved pickup cutoff and have checked that the estimated arrival fits.
+          </label>
           <div className="button-row">
             <button className="button" disabled={!ready || saving} onClick={() => void submitIntake()} type="button">
               {saving ? 'Saving food details...' : 'Confirm details and send offer'}

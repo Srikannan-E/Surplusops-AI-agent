@@ -10,7 +10,7 @@ import {
 import {
   analyzeEventLeftovers, createFoodEvent, deleteFoodEvent, describeQuickRescueFood,
   getCompostVerificationCode, getRecipientHandoverDetails, extractEventMenu,
-  downloadJobFile, getFoodEvents, getJob, getHotelRecord,
+  downloadJobFile, getFoodEvents, getFoodSafetyEstimate, getJob, getHotelRecord,
   buildPortalShareHref, getPublicBaseUrl,
   createDemoJob, setSessionDemoJobId,
   menuExtractionFailureMessage, portalCapabilitiesUpdatedEvent, portalCapabilityStorageKey,
@@ -18,10 +18,12 @@ import {
 } from '../lib/api'
 import { compressImageFile, getFileContentType } from '../lib/image'
 import { useJobSync } from '../lib/useJobSync'
-import type { DemoJob, EventAnalysis, EventMenuItem, FoodEvent, HotelRecordData, JobEvent } from '../types'
+import type { DemoJob, EventAnalysis, EventMenuItem, FoodEvent, FoodSafetyEstimate, HotelRecordData, JobEvent } from '../types'
 import './JobConsole.css'
 
 type ConsoleState = 'start' | 'working' | 'done'
+type VenueSetting = 'indoor' | 'outdoor'
+type FoodCategory = 'cooked_perishable' | 'low_risk'
 type SpeechResult = { transcript: string }
 type SpeechRecognitionLike = {
   lang: string
@@ -51,6 +53,13 @@ const formatClock = (totalSeconds: number) =>
   `${String(Math.floor(totalSeconds / 60)).padStart(2, '0')}:${String(totalSeconds % 60).padStart(2, '0')}`
 
 const TIMER_FULL_SECONDS = 3600
+
+function dateTimeLocalValue(value?: string | null) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
 
 function suggestMenuDishes(description: string, menuItems: EventMenuItem[]) {
   const normalize = (word: string) => ({ biriyani: 'biryani', biriani: 'biryani' })[word.toLocaleLowerCase()] ?? word.toLocaleLowerCase()
@@ -105,28 +114,23 @@ function timerPaint(remainingSeconds: number) {
 }
 
 function useLiveRemainingSeconds(job: DemoJob) {
-  const [clock, setClock] = useState<{ key: string; remaining: number; elapsedSeconds: number } | null>(null)
   const stopped = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER', 'WINDOW_EXPIRED'].includes(job.status) || job.cancelled
-  const key = `${job.batch_id}:${job.server_time}:${job.remaining_safe_seconds}:${job.clock_speed}`
   const speed = job.clock_speed > 0 ? job.clock_speed : 1
+  const snapshotKey = `${job.server_time}:${job.remaining_safe_seconds}:${speed}`
+  const [monotonicNow, setMonotonicNow] = useState(() => performance.now())
+  const snapshotAt = useRef(performance.now())
+  useEffect(() => {
+    snapshotAt.current = performance.now()
+    setMonotonicNow(snapshotAt.current)
+  }, [snapshotKey])
   useEffect(() => {
     if (stopped) return
-    const serverMs = Date.parse(job.server_time)
-    const serverElapsed = Number.isFinite(serverMs) ? Math.max(0, (Date.now() - serverMs) / 1000) : 0
-    const remaining = Math.max(0, job.remaining_safe_seconds - serverElapsed * speed)
-    const startedAt = performance.now()
-    const timer = window.setInterval(() => {
-      setClock({
-        key,
-        remaining,
-        elapsedSeconds: Math.max(0, (performance.now() - startedAt) / 1000),
-      })
-    }, 1000)
+    const timer = window.setInterval(() => setMonotonicNow(performance.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [job.batch_id, job.remaining_safe_seconds, job.server_time, key, speed, stopped])
+  }, [stopped])
   if (stopped) return Math.max(0, job.remaining_safe_seconds)
-  if (!clock || clock.key !== key) return Math.max(0, job.remaining_safe_seconds)
-  return Math.max(0, Math.round(clock.remaining - clock.elapsedSeconds * speed))
+  const elapsed = Math.max(0, (monotonicNow - snapshotAt.current) / 1000)
+  return Math.max(0, Math.ceil(job.remaining_safe_seconds - elapsed * speed))
 }
 
 function rescueHero(job: DemoJob) {
@@ -150,9 +154,9 @@ function rescueHero(job: DemoJob) {
   }
   if (job.status === 'WINDOW_EXPIRED') {
     return {
-      title: 'Food safety window expired',
-      mobile: 'Safety time over',
-      caption: 'Donation for people is no longer safe. Choose organic-waste collection or close this food plan.',
+      title: 'Prototype food-time estimate elapsed',
+      mobile: 'Estimate elapsed',
+      caption: 'The prototype food-time estimate elapsed before collection. Choose organic-waste collection or close this food plan.',
       mobileCaption: 'Choose collection or close the plan',
     }
   }
@@ -268,10 +272,10 @@ function PortalLinks({
     }
   }, [batchId])
   const links = [
-    ['Food Bank', '/portal/food-bank', capabilities.food_bank],
-    ['Driver', '/portal/food-bank?tab=collection', capabilities.driver],
-    ['Charity', '/portal/charity', capabilities.charity],
-    ['Organic waste', '/portal/compost', capabilities.compost],
+    ['UAE Food Bank', '/portal/food-bank', capabilities.food_bank],
+    ['Food Donation Logistics', '/portal/food-bank?tab=collection', capabilities.driver],
+    ['Registered Charity', '/portal/charity', capabilities.charity],
+    ['Food Waste Recycling', '/portal/compost', capabilities.compost],
   ] as const
   return (
     <div className="simple-portal-links" aria-label="Shareable service links">
@@ -382,6 +386,58 @@ function Journey({ job }: { job: DemoJob }) {
   )
 }
 
+function SafetyEstimateFields({
+  idPrefix,
+  cookedAt,
+  cookedAtLocked = false,
+  venueSetting,
+  foodCategory,
+  estimateError,
+  confirmed,
+  onCookedAtChange,
+  onVenueSettingChange,
+  onFoodCategoryChange,
+  onConfirmedChange,
+}: {
+  idPrefix: string
+  cookedAt: string
+  cookedAtLocked?: boolean
+  venueSetting: VenueSetting
+  foodCategory: FoodCategory
+  estimateError: string
+  confirmed: boolean
+  onCookedAtChange: (value: string) => void
+  onVenueSettingChange: (value: VenueSetting) => void
+  onFoodCategoryChange: (value: FoodCategory) => void
+  onConfirmedChange: (value: boolean) => void
+}) {
+  const confirmationId = `${idPrefix}-details-confirmed`
+  return (
+    <section className="safety-confirmation-fields" aria-label="Food details for pickup request">
+      <label className="menu-location-field" htmlFor={`${idPrefix}-cooked-at`}>
+        Food cooked at
+        <input id={`${idPrefix}-cooked-at`} required type="datetime-local" max={dateTimeLocalValue(new Date().toISOString())} value={cookedAt} disabled={cookedAtLocked} readOnly={cookedAtLocked} onChange={(event) => onCookedAtChange(event.target.value)} />
+      </label>
+      {cookedAtLocked && <small>Using the cooked time saved with this event.</small>}
+      <fieldset className="voice-menu-dishes">
+        <legend>Where is the food being held?</legend>
+        <label><input checked={venueSetting === 'indoor'} name={`${idPrefix}-setting`} onChange={() => onVenueSettingChange('indoor')} type="radio" />Indoors with air conditioning</label>
+        <label><input checked={venueSetting === 'outdoor'} name={`${idPrefix}-setting`} onChange={() => onVenueSettingChange('outdoor')} type="radio" />Outdoors / not air-conditioned</label>
+      </fieldset>
+      <fieldset className="voice-menu-dishes">
+        <legend>Which type best describes this food?</legend>
+        <label><input checked={foodCategory === 'cooked_perishable'} name={`${idPrefix}-category`} onChange={() => onFoodCategoryChange('cooked_perishable')} type="radio" />Cooked or perishable food</label>
+        <label><input checked={foodCategory === 'low_risk'} name={`${idPrefix}-category`} onChange={() => onFoodCategoryChange('low_risk')} type="radio" />Dry, low-risk food only (such as bread, dry snacks, or whole fruit)</label>
+      </fieldset>
+      {estimateError && <p className="safety-estimate-error" role="alert">{estimateError}</p>}
+      <label className="food-details-confirmation" htmlFor={confirmationId}>
+        <input id={confirmationId} checked={confirmed} onChange={(event) => onConfirmedChange(event.target.checked)} type="checkbox" />
+        I reviewed the cooked time, venue setting, and food type.
+      </label>
+    </section>
+  )
+}
+
 function StartView({ job }: { job: DemoJob }) {
   const { command, pending, refresh } = useJobSync()
   const [quickMode] = useState(() => new URLSearchParams(window.location.search).get('quick') === '1')
@@ -405,6 +461,12 @@ function StartView({ job }: { job: DemoJob }) {
   const [voiceSelectedDishes, setVoiceSelectedDishes] = useState<string[]>([])
   const [voiceUntouched, setVoiceUntouched] = useState(false)
   const [voiceHandlingKnown, setVoiceHandlingKnown] = useState(false)
+  const [foodCookedAt, setFoodCookedAt] = useState('')
+  const [venueSetting, setVenueSetting] = useState<VenueSetting>('indoor')
+  const [foodCategory, setFoodCategory] = useState<FoodCategory>('cooked_perishable')
+  const [pickupPlanConfirmed, setPickupPlanConfirmed] = useState(false)
+  const [foodSafetyEstimate, setFoodSafetyEstimate] = useState<FoodSafetyEstimate | null>(null)
+  const [estimateError, setEstimateError] = useState('')
   const [listening, setListening] = useState(false)
   const [managerMode, setManagerMode] = useState(false)
   const [showNewEvent, setShowNewEvent] = useState(false)
@@ -425,8 +487,21 @@ function StartView({ job }: { job: DemoJob }) {
   const [headsUpSizeClass, setHeadsUpSizeClass] = useState<'none_likely' | 'small' | 'medium' | 'large'>('small')
   const [pendingEndOutcome, setPendingEndOutcome] = useState<'some_left' | 'not_sure' | null>(null)
   const [surplusWeightKg, setSurplusWeightKg] = useState(String(job.estimated_weight_kg || 24))
-  const [quickDetails, setQuickDetails] = useState({
-    eventName: '', contact: '', pickupLocation: '', foodDescription: '', cookedAt: '', untouched: false, handlingKnown: false,
+  const [quickDetails, setQuickDetails] = useState<{
+    eventName: string
+    contact: string
+    pickupLocation: string
+    foodDescription: string
+    cookedAt: string
+    venueSetting: VenueSetting
+    foodCategory: FoodCategory
+    untouched: boolean
+    handlingKnown: boolean
+    pickupPlanConfirmed: boolean
+  }>({
+    eventName: '', contact: '', pickupLocation: '', foodDescription: '', cookedAt: '',
+    venueSetting: 'indoor', foodCategory: 'cooked_perishable',
+    untouched: false, handlingKnown: false, pickupPlanConfirmed: false,
   })
   const [quickPhotoStatus, setQuickPhotoStatus] = useState('')
 
@@ -448,6 +523,7 @@ function StartView({ job }: { job: DemoJob }) {
           if (!quickMode && job.event_id !== matchingEvent.id) await selectFoodEvent(matchingEvent.id, job.batch_id)
           if (active) {
             setSelectedEvent(matchingEvent)
+            setFoodCookedAt(dateTimeLocalValue(matchingEvent.cooked_at))
             setPickupCoordinates(matchingEvent.location_latitude != null && matchingEvent.location_longitude != null
               ? { latitude: matchingEvent.location_latitude, longitude: matchingEvent.location_longitude }
               : null)
@@ -472,6 +548,57 @@ function StartView({ job }: { job: DemoJob }) {
     void loadEvents()
     return () => { active = false; recognition.current?.stop() }
   }, [job.event_id, quickMode])
+
+  const estimateCookedAt = quickMode ? quickDetails.cookedAt : foodCookedAt
+  const estimateVenueSetting = quickMode ? quickDetails.venueSetting : venueSetting
+  const estimateFoodCategory = quickMode ? quickDetails.foodCategory : foodCategory
+
+  useEffect(() => {
+    let active = true
+    setFoodSafetyEstimate(null)
+    setEstimateError('')
+    if (!quickMode && step !== 'check') {
+      return () => { active = false }
+    }
+    if (!estimateCookedAt) {
+      return () => { active = false }
+    }
+    const cookedAt = new Date(estimateCookedAt)
+    if (!Number.isFinite(cookedAt.getTime())) {
+      setEstimateError('Enter a valid cooked time.')
+      return () => { active = false }
+    }
+    const coordinates = pickupCoordinates ?? (
+      selectedEvent?.location_latitude != null && selectedEvent.location_longitude != null
+        ? { latitude: selectedEvent.location_latitude, longitude: selectedEvent.location_longitude }
+        : null
+    )
+    if (estimateVenueSetting === 'outdoor' && !coordinates) {
+      setEstimateError('Pickup coordinates are required to check outdoor conditions.')
+      return () => { active = false }
+    }
+
+    const timer = window.setTimeout(() => {
+      void getFoodSafetyEstimate({
+        food_cooked_at: cookedAt.toISOString(),
+        venue_setting: estimateVenueSetting,
+        food_category: estimateFoodCategory,
+        ...(coordinates ? { latitude: coordinates.latitude, longitude: coordinates.longitude } : {}),
+      }).then((estimate) => {
+        if (active) setFoodSafetyEstimate(estimate)
+      }).catch((cause: unknown) => {
+        if (active) setEstimateError(cause instanceof Error ? cause.message : 'Could not check the outdoor conditions.')
+      })
+    }, 250)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [
+    quickMode, step, estimateCookedAt, estimateVenueSetting, estimateFoodCategory,
+    pickupCoordinates?.latitude, pickupCoordinates?.longitude,
+    selectedEvent?.location_latitude, selectedEvent?.location_longitude,
+  ])
 
   const readFileBase64 = (file: File) =>
     new Promise<string>((resolve, reject) => {
@@ -663,12 +790,12 @@ function StartView({ job }: { job: DemoJob }) {
   }
 
   const saveEvent = async () => {
-    if (!menuFiles.length || !menuItems.length || !menuConfirmed) {
-      setMenuError('Upload a menu, review the dietary details and confirm them to save.')
-      return
-    }
     if (!pickupCoordinates) {
       setMenuError('Capture pickup coordinates to enable the live weather check before saving this event.')
+      return
+    }
+    if (!menuFiles.length || !menuItems.length || !menuConfirmed) {
+      setMenuError('Upload a menu, review the dietary details and confirm them to save.')
       return
     }
     if (!eventVenue.trim() || !pickupPoint.trim()) {
@@ -729,6 +856,7 @@ function StartView({ job }: { job: DemoJob }) {
     try {
       await selectFoodEvent(event.id, job.batch_id)
       setSelectedEvent(event)
+      setPickupCoordinates({ latitude: event.location_latitude, longitude: event.location_longitude })
       setPhotos([])
       setAnalysis(null)
       setSelected([])
@@ -736,6 +864,10 @@ function StartView({ job }: { job: DemoJob }) {
       setVoiceSelectedDishes([])
       setVoiceUntouched(false)
       setVoiceHandlingKnown(false)
+      setFoodCookedAt(dateTimeLocalValue(event.cooked_at))
+      setPickupPlanConfirmed(false)
+      setFoodSafetyEstimate(null)
+      setEstimateError('')
       setLooksRight(false)
       setStep('photos')
       setManagerMode(false)
@@ -769,23 +901,44 @@ function StartView({ job }: { job: DemoJob }) {
     }
     const confirmedWeight = Number(surplusWeightKg)
     if (!Number.isFinite(confirmedWeight) || confirmedWeight <= 0) { setFormError('Enter a valid weight.'); return }
-    const detectedDishes = new Set((analysis?.observations ?? []).filter((item) => item.detected).map((item) => item.menu_item))
-    const descriptionIntake = !analysis
-      || Boolean(voiceNote.trim())
+    const cookedAt = new Date(foodCookedAt)
+    if (!foodCookedAt || !Number.isFinite(cookedAt.getTime()) || cookedAt.getTime() > Date.now()) {
+      setFormError('Enter when the food was cooked. The time cannot be in the future.')
+      return
+    }
+    if (!foodSafetyEstimate) {
+      setFormError('Wait for the pickup estimate to finish before continuing.')
+      return
+    }
+    if (!pickupPlanConfirmed) {
+      setFormError('Review the cooked time, venue setting, and food type before continuing.')
+      return
+    }
+    const menuSelectionIntake = !analysis && selected.length > 0 && !voiceNote.trim() && selectedNewFoods.length === 0
+    const descriptionIntake = menuSelectionIntake || (!analysis
+      ? Boolean(voiceNote.trim()) || selectedNewFoods.length > 0
+      : Boolean(voiceNote.trim())
       || selectedNewFoods.length > 0
-      || selected.some((dish) => !detectedDishes.has(dish))
+      || selected.some((dish) => !analysis.observations.some((item) => item.detected && item.menu_item === dish)))
     const foodDescription = voiceNote.trim() || confirmedDishes.join(', ')
     try {
       if (job.event_id && job.end_of_service_outcome !== 'some_left') await command('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'some_left' })
       await command('CHEF_CONFIRMED', 'chef', {
         dishes: confirmedDishes,
         photo_name: photos.map((p) => p.name).join(', ') || 'voice-description',
-        ...(descriptionIntake ? { intake_method: 'combined', voice_note: foodDescription } : {}),
+        ...(descriptionIntake ? {
+          intake_method: menuSelectionIntake ? 'menu_selection' : 'combined',
+          ...(!menuSelectionIntake ? { voice_note: foodDescription } : {}),
+        } : {}),
         confirmed_new_items: selectedNewFoods,
         food_description: foodDescription,
         untouched_confirmed: voiceUntouched,
         handling_history_confirmed: voiceHandlingKnown,
         estimated_weight_kg: confirmedWeight,
+        cooked_at: cookedAt.toISOString(),
+        venue_setting: venueSetting,
+        food_category: foodCategory,
+        pickup_plan_confirmed: true,
       })
     } catch (cause) {
       setFormError(cause instanceof Error ? cause.message : 'The rescue could not be started.')
@@ -807,17 +960,30 @@ function StartView({ job }: { job: DemoJob }) {
   }
 
   const submitQuickRescue = async () => {
+    if (!pickupCoordinates) {
+      setFormError('Capture the pickup coordinates to enable the live weather check.')
+      return
+    }
     const foodDescription = quickDetails.foodDescription.trim()
     const weight = Number(surplusWeightKg)
     if (!quickDetails.eventName.trim() || !quickDetails.contact.trim() || !quickDetails.pickupLocation.trim() || !foodDescription) {
       setFormError('Fill in all required event and food details.')
       return
     }
-    if (!pickupCoordinates) {
-      setFormError('Capture the pickup coordinates to enable the live weather check.')
+    if (!Number.isFinite(weight) || weight <= 0) { setFormError('Enter a valid weight.'); return }
+    const cookedAt = new Date(quickDetails.cookedAt)
+    if (!quickDetails.cookedAt || !Number.isFinite(cookedAt.getTime()) || cookedAt.getTime() > Date.now()) {
+      setFormError('Enter when the food was cooked. The time cannot be in the future.')
       return
     }
-    if (!Number.isFinite(weight) || weight <= 0) { setFormError('Enter a valid weight.'); return }
+    if (!foodSafetyEstimate) {
+      setFormError('Wait for the pickup estimate to finish before continuing.')
+      return
+    }
+    if (!quickDetails.pickupPlanConfirmed) {
+      setFormError('Review the cooked time, venue setting, and food type before continuing.')
+      return
+    }
     try {
       await command('CHEF_CONFIRMED', 'chef', {
         quick_rescue: true, dishes: [foodDescription.slice(0, 160)],
@@ -826,7 +992,10 @@ function StartView({ job }: { job: DemoJob }) {
         estimated_weight_kg: weight, event_name: quickDetails.eventName.trim(),
         venue_name: quickDetails.eventName.trim(), contact: quickDetails.contact.trim(),
         pickup_location: quickDetails.pickupLocation.trim(), pickup_location_coordinates: pickupCoordinates,
-        cooked_at: quickDetails.cookedAt ? new Date(quickDetails.cookedAt).toISOString() : undefined,
+        cooked_at: cookedAt.toISOString(),
+        venue_setting: quickDetails.venueSetting,
+        food_category: quickDetails.foodCategory,
+        pickup_plan_confirmed: true,
         food_description: foodDescription,
       })
     } catch (cause) {
@@ -846,7 +1015,7 @@ function StartView({ job }: { job: DemoJob }) {
       if (job.event_id !== event.id) { await selectFoodEvent(event.id, job.batch_id); await refresh() }
       await command('HEADS_UP_SENT', 'organiser', { size_class: headsUpSizeClass })
     } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : 'Could not send heads-up.')
+      setFormError(cause instanceof Error ? cause.message : 'Could not send the event notice.')
     } finally {
       setBusy(false)
     }
@@ -873,7 +1042,7 @@ function StartView({ job }: { job: DemoJob }) {
               </li>
             ))}
           </ul>
-          <label className="heads-up-size">Heads-up size class <span className="assumed-badge">Assumed</span>
+          <label className="heads-up-size">Estimated surplus size <span className="assumed-badge">Estimate</span>
             <select value={headsUpSizeClass} onChange={(e) => setHeadsUpSizeClass(e.target.value as typeof headsUpSizeClass)}>
               <option value="none_likely">None likely</option>
               <option value="small">Small</option>
@@ -882,7 +1051,7 @@ function StartView({ job }: { job: DemoJob }) {
             </select>
           </label>
           <button className="simple-secondary" disabled={busy || job.heads_up_sent || job.status !== 'DRAFT'} onClick={() => void sendHeadsUp(managerSelectedEvent)} type="button">
-            {job.heads_up_sent && job.event_id === managerSelectedEvent.id ? 'Heads-up sent' : 'Send Food Bank heads-up'}
+            {job.heads_up_sent && job.event_id === managerSelectedEvent.id ? 'Event notice sent' : 'Send event notice to UAE Food Bank'}
           </button>
           <button className="simple-secondary" disabled={busy} onClick={() => void removeEvent(managerSelectedEvent)} type="button"><Trash2 size={16} />Delete saved menu</button>
           <button className="simple-primary" disabled={busy} onClick={() => void chooseEvent(managerSelectedEvent)} type="button">
@@ -1018,7 +1187,7 @@ function StartView({ job }: { job: DemoJob }) {
 
   const verifyView = step === 'check' && selectedEvent ? (
     <section className="simple-intake" aria-label="Verify food details">
-      <div className="simple-intake-title"><p className="simple-eyebrow">KITCHEN CHECK</p><h1>{looksRight ? 'Confirm food safety' : 'Review food details'}</h1><p>Check the photo suggestions, description, and selected dishes before the food plan starts.</p></div>
+      <div className="simple-intake-title"><p className="simple-eyebrow">KITCHEN CHECK</p><h1>{looksRight ? 'Confirm food details' : 'Review food details'}</h1><p>Check the photo suggestions, description, and selected dishes before the food plan starts.</p></div>
       {analysis?.model.fallback && <p className="location-status" role="status">Basic demo suggestions are not image recognition. Verify every dish yourself.</p>}
       {analysis && <div className="detected-food-list">
         {analysis.observations.filter((item) => item.detected).map((item) => (
@@ -1058,12 +1227,25 @@ function StartView({ job }: { job: DemoJob }) {
         </>
       ) : (
         <>
-          <p className="safety-confirm-copy">These safety details are optional. Leave unknown details unchecked; the food plan and recipient notice will say they were not provided, and SafiOps will use the safe-disposal option instead of food pickup.</p>
+          <p className="safety-confirm-copy">The pickup-time estimate alone is not enough to offer food to people. Confirm both statements only if you know they are true: the food is untouched, and its handling history is known. If either is unknown, UAE Food Bank and charity offers are blocked and the plan uses the safe-disposal fallback, even when time remains.</p>
           <div className="voice-safety-checks" aria-label="Food safety confirmations">
             <label><input checked={voiceUntouched} onChange={(event) => setVoiceUntouched(event.target.checked)} type="checkbox" />Food is untouched and has not been served</label>
             <label><input checked={voiceHandlingKnown} onChange={(event) => setVoiceHandlingKnown(event.target.checked)} type="checkbox" />Food handling history is known</label>
           </div>
-          <button className="simple-primary" disabled={pending || (!selected.length && !selectedNewFoods.length)} onClick={() => void submit()} type="button">
+          <SafetyEstimateFields
+            idPrefix="event-food"
+            cookedAt={foodCookedAt}
+            cookedAtLocked={Boolean(selectedEvent.cooked_at)}
+            venueSetting={venueSetting}
+            foodCategory={foodCategory}
+            estimateError={estimateError}
+            confirmed={pickupPlanConfirmed}
+            onCookedAtChange={(value) => { setFoodCookedAt(value); setPickupPlanConfirmed(false) }}
+            onVenueSettingChange={(value) => { setVenueSetting(value); setPickupPlanConfirmed(false) }}
+            onFoodCategoryChange={(value) => { setFoodCategory(value); setPickupPlanConfirmed(false) }}
+            onConfirmedChange={setPickupPlanConfirmed}
+          />
+          <button className="simple-primary confirm-home-button" disabled={pending || !foodSafetyEstimate || !pickupPlanConfirmed || (!selected.length && !selectedNewFoods.length)} onClick={() => void submit()} type="button">
             {pending ? 'Starting rescue…' : 'Confirm and find a home'}
           </button>
         </>
@@ -1079,7 +1261,6 @@ function StartView({ job }: { job: DemoJob }) {
         <label>Event and venue<input required value={quickDetails.eventName} onChange={(e) => setQuickDetails({ ...quickDetails, eventName: e.target.value })} /></label>
         <label>PIC contact<input required value={quickDetails.contact} onChange={(e) => setQuickDetails({ ...quickDetails, contact: e.target.value })} /></label>
         <label>Pickup address<input required value={quickDetails.pickupLocation} onChange={(e) => setQuickDetails({ ...quickDetails, pickupLocation: e.target.value })} /></label>
-        <label>Food cooked at (optional)<input type="datetime-local" value={quickDetails.cookedAt} onChange={(e) => setQuickDetails({ ...quickDetails, cookedAt: e.target.value })} /></label>
         <button aria-label="Capture required pickup coordinates" className="simple-secondary" onClick={captureLocation} type="button"><MapPin size={16} />{pickupCoordinates ? 'Refresh device location' : 'Use device location'}</button>
         {locationStatus && <p className="location-status" role={/denied|turned off|could not|unavailable|timed out|does not provide/i.test(locationStatus) ? 'alert' : 'status'}>{locationStatus}</p>}
         {pickupCoordinates && <p className="location-status" role="status">Coordinates captured · {pickupCoordinates.latitude.toFixed(5)}, {pickupCoordinates.longitude.toFixed(5)}</p>}
@@ -1102,7 +1283,19 @@ function StartView({ job }: { job: DemoJob }) {
         <label><input checked={quickDetails.untouched} onChange={(e) => setQuickDetails({ ...quickDetails, untouched: e.target.checked })} type="checkbox" />Untouched and never served</label>
         <label><input checked={quickDetails.handlingKnown} onChange={(e) => setQuickDetails({ ...quickDetails, handlingKnown: e.target.checked })} type="checkbox" />Handling and temperature history known</label>
       </div>
-      <button className="simple-primary" disabled={pending || busy} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />Start food plan</button>
+      <SafetyEstimateFields
+        idPrefix="quick-food"
+        cookedAt={quickDetails.cookedAt}
+        venueSetting={quickDetails.venueSetting}
+        foodCategory={quickDetails.foodCategory}
+        estimateError={estimateError}
+        confirmed={quickDetails.pickupPlanConfirmed}
+        onCookedAtChange={(value) => setQuickDetails({ ...quickDetails, cookedAt: value, pickupPlanConfirmed: false })}
+        onVenueSettingChange={(value) => setQuickDetails({ ...quickDetails, venueSetting: value, pickupPlanConfirmed: false })}
+        onFoodCategoryChange={(value) => setQuickDetails({ ...quickDetails, foodCategory: value, pickupPlanConfirmed: false })}
+        onConfirmedChange={(value) => setQuickDetails({ ...quickDetails, pickupPlanConfirmed: value })}
+      />
+      <button className="simple-primary" disabled={pending || busy || !foodSafetyEstimate || !quickDetails.pickupPlanConfirmed} onClick={() => void submitQuickRescue()} type="button"><Route size={17} />Start food plan</button>
       {formError && <p className="simple-error" role="alert">{formError}</p>}
     </section>
   )
@@ -1122,6 +1315,14 @@ function getEarlierAttempts(job: DemoJob) {
   return Object.values(job.rungs).flatMap((rung) =>
     rung.attempts.filter((a) => a.state === 'declined').map((a) => `${a.recipient} said no${a.reason ? ` (${a.reason})` : ''}`),
   )
+}
+
+function getDonationBlockReason(job: DemoJob) {
+  const reasonEvent = [...job.events].reverse().find((event) =>
+    ['COMPOST_REQUESTED', 'HUMAN_CONSUMPTION_BLOCKED'].includes(event.type)
+    && typeof event.payload.reason === 'string',
+  )
+  return String(reasonEvent?.payload.reason ?? 'Required food safety details were not confirmed.')
 }
 
 function WeatherCloudIcon({ size = 62 }: { size?: number }) {
@@ -1507,7 +1708,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
   const weatherOutput = weatherEvent?.payload.outputs as Record<string, unknown> | undefined
   const externalTracking = job.external_tracking ?? []
   const history = job.events.filter((e) =>
-    ['OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED', 'REPLAN', 'COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED', 'RESCUE_PLAN_CANCELLED', 'COMPOST_REQUESTED', 'COMPOST_CONFIRMED', 'ESCALATED', 'HUMAN_TAKEOVER', 'WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED', 'JUDGEMENT_SURPRISE_UPDATE', 'SAFETY_DETAILS_NOT_PROVIDED'].includes(e.type),
+    ['OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_PARTIALLY_ACCEPTED', 'OFFER_DECLINED', 'REPLAN', 'COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED', 'DELIVERY_CONFIRMED', 'RESCUE_PLAN_CANCELLED', 'COMPOST_REQUESTED', 'COMPOST_CONFIRMED', 'ESCALATED', 'HUMAN_TAKEOVER', 'HUMAN_CONSUMPTION_BLOCKED', 'WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED', 'JUDGEMENT_SURPRISE_UPDATE', 'SAFETY_DETAILS_NOT_PROVIDED'].includes(e.type),
   ).slice(-8).reverse()
 
   const timer = timerPaint(remaining)
@@ -1536,6 +1737,8 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
   const pickupStarted = hasEvent('COLLECTION_DISPATCHED', 'PICKUP_CONFIRMED')
   const delivered = hasEvent('DELIVERY_CONFIRMED')
   const compostPath = hasEvent('COMPOST_REQUESTED', 'COMPOST_CONFIRMED')
+  const donationWasNotOffered = !offerSent && (compostRequested || isTakingOver)
+  const donationBlockReason = donationWasNotOffered ? getDonationBlockReason(job) : ''
   const compostConfirmed = hasEvent('COMPOST_CONFIRMED')
   const humanEscalated = job.status === 'HUMAN_TAKEOVER' || hasEvent('HUMAN_TAKEOVER')
   const rescueFinished = job.status === 'SEALED'
@@ -1578,6 +1781,8 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
   const activityLabel = (event: JobEvent) => {
     const msg = String(event.payload.message ?? event.payload.reason ?? event.summary).toLowerCase()
     if (msg.includes('expir')) return 'Expired'
+    if (event.type === 'HUMAN_CONSUMPTION_BLOCKED') return 'Pickup blocked'
+    if (event.type === 'COMPOST_REQUESTED') return 'Organic waste'
     if (event.type === 'OFFER_SENT') return 'Offer sent'
     if (event.type === 'OFFER_ACCEPTED' || event.type === 'OFFER_PARTIALLY_ACCEPTED') return 'Accepted'
     if (event.type === 'OFFER_DECLINED') return 'Declined'
@@ -1657,6 +1862,11 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
             <span className="desktop-hero-title">{hero.caption}</span>
             <span className="mobile-hero-title">{hero.mobileCaption}</span>
           </p>
+          {donationBlockReason && (
+            <p className="safety-fallback-reason" role="status">
+              UAE Food Bank and charity were not contacted: {donationBlockReason}
+            </p>
+          )}
         </div>
       </section>
 
@@ -1727,7 +1937,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                     {event.type === 'JUDGEMENT_SURPRISE_UPDATE' && (
                       <p>{String(event.payload.reply ?? event.summary)}</p>
                     )}
-                    {['WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED'].includes(event.type) && (
+                    {['WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED', 'COMPOST_REQUESTED', 'HUMAN_CONSUMPTION_BLOCKED'].includes(event.type) && (
                       <p>{String(event.payload.reason ?? event.summary)}</p>
                     )}
                     {event.type === 'SAFETY_DETAILS_NOT_PROVIDED' && (
@@ -1785,7 +1995,7 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                 <div className="console-verification-code recipient-verification-code" aria-label="Driver pickup code">
                   <strong>Driver pickup code</strong>
                   {recipientCredential?.code ? (
-                    <><span>{recipientCredential.code}</span><small>Share with driver.</small></>
+                    <><span>{recipientCredential.code}</span><small>When the driver arrives to collect the food, give them this 8-digit code. They will enter it to confirm pickup.</small></>
                   ) : recipientCredential?.error ? (
                     <><p role="alert">{recipientCredential.error}</p><button className="simple-secondary" onClick={() => setRecipientCredentialRetry((a) => a + 1)} type="button">Retry pickup code</button></>
                   ) : <p role="status">Loading code…</p>}

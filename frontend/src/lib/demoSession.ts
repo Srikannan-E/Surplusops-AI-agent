@@ -4,12 +4,6 @@ import type { DemoSession, RescueResult } from '../types'
 const SESSION_KEY = 'surplusops-demo-session'
 const SESSION_EVENT = 'surplusops-demo-session-updated'
 
-function deadlineFromNow(hours: number) {
-  const date = new Date(Date.now() + hours * 60 * 60 * 1000)
-  const offset = date.getTimezoneOffset() * 60000
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16)
-}
-
 function newBatchId() {
   return `DEMO-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
 }
@@ -26,9 +20,9 @@ export function createDefaultSession(): DemoSession {
     untouched_confirmed: false,
     allergens_from_menu: ['Dairy', 'Nuts'],
     halal_status: 'verified_by_venue',
-    remaining_safe_minutes: 60,
+    remaining_safe_minutes: 0,
     pickup_eta_minutes: 20,
-    safety_buffer_minutes: 15,
+    safety_buffer_minutes: 0,
     food_bank_response: 'accept',
     food_bank_decline_reason: '',
     charity_response: 'accept',
@@ -36,7 +30,8 @@ export function createDefaultSession(): DemoSession {
     pickup_location: 'Demo Hotel Dubai, Business Bay',
     food_bank_location: 'Community recipient hub (simulated)',
     charity_location: 'Registered charity hub (simulated)',
-    collection_deadline: deadlineFromNow(1),
+    collection_deadline: '',
+    pickup_plan_confirmed: false,
     intake_confirmed: false,
     intake_confirmed_at: '',
     rescue_result: null,
@@ -79,6 +74,9 @@ export function useDemoSession() {
 export function rescuePayload(session: DemoSession, overrides: Partial<DemoSession> = {}) {
   const current = { ...session, ...overrides, rescue_result: null }
   const payload: Record<string, unknown> = { ...current }
+  if (current.collection_deadline) {
+    payload.collection_deadline = new Date(current.collection_deadline).toISOString()
+  }
   delete payload.rescue_result
   delete payload.photo_name
   delete payload.selected_dishes

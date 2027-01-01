@@ -41,6 +41,7 @@ from app.domain.models import (
     CustodyAction,
     FoodBankRequest,
     FoodEvent,
+    FoodSafetyEstimateRequest,
     EventAnalyzeRequest,
     MenuExtractRequest,
     QuickFoodPhotoRequest,
@@ -148,6 +149,15 @@ def _normalize_one_time_code(value: str) -> str:
         return re.sub(r"[\s\-‐‑‒–—−]", "", normalized)
     return value
 
+
+def _matches_custody_code(value: str, expected: str, digits: int) -> bool:
+    normalized = _normalize_one_time_code(value)
+    has_expected_format = re.fullmatch(rf"[0-9]{{{digits}}}", expected) is not None
+    has_submitted_format = re.fullmatch(rf"[0-9]{{{digits}}}", normalized) is not None
+    matches = secrets.compare_digest(normalized, expected)
+    return has_expected_format and has_submitted_format and matches
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origin_list,
@@ -246,8 +256,9 @@ SERVICE_DETAILS = [
 CONFIG = {
     "requires_temperature_controlled_vehicle_for_cooked": True,  # assumed
     "compost_collection_lead_time_min": None,  # unset; UI shows 'next available slot'
-    "safety_buffer_minutes": 15,
+    "safety_buffer_minutes": 0,
 }
+DEMO_PICKUP_ETA_MINUTES = 20
 
 
 _demo_scheduler_task: asyncio.Task | None = None
@@ -429,6 +440,48 @@ def get_events_catalog() -> list[dict[str, Any]]:
     return list_food_events()
 
 
+def _estimate_food_safety(
+    *,
+    food_cooked_at: str,
+    venue_setting: str,
+    food_category: str,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    weather: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if venue_setting == "outdoor" and weather is None:
+        if latitude is None or longitude is None:
+            raise ValueError("Pickup coordinates are required to estimate outdoor temperature.")
+        weather = execute_tool("get_weather", {"latitude": latitude, "longitude": longitude}, {})
+    estimate = calculate_safe_window(
+        food_cooked_at=food_cooked_at,
+        venue_setting=venue_setting,
+        food_category=food_category,
+        calculated_at=datetime.now(timezone.utc).isoformat(),
+        weather=weather,
+    )
+    estimate["pickup_eta_minutes"] = DEMO_PICKUP_ETA_MINUTES
+    estimate["pickup_eta_fits"] = (
+        estimate["eligible_for_donation"]
+        and estimate["remaining_seconds"] >= DEMO_PICKUP_ETA_MINUTES * 60
+    )
+    return estimate
+
+
+@app.post("/api/demo/safety-estimate")
+def estimate_food_safety(request: FoodSafetyEstimateRequest) -> dict[str, Any]:
+    try:
+        return _estimate_food_safety(
+            food_cooked_at=request.food_cooked_at,
+            venue_setting=request.venue_setting,
+            food_category=request.food_category,
+            latitude=request.latitude,
+            longitude=request.longitude,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/events/extract")
 def extract_event_menu(request: MenuExtractRequest, http_request: Request) -> dict[str, Any]:
     _enforce_ai_request_limit(http_request)
@@ -513,7 +566,7 @@ def create_food_event(event: FoodEvent) -> dict[str, Any]:
     if get_food_event(event.id) is not None:
         raise HTTPException(status_code=409, detail="An event with this id already exists.")
     result = event.model_dump()
-    result["cooked_at"] = event.cooked_at or datetime.now(timezone.utc).isoformat()
+    result["cooked_at"] = event.cooked_at
     notice = _record_food_bank_event_notice(result)
     result["food_bank_notice"] = {
         "id": notice["id"],
@@ -857,6 +910,7 @@ def _new_job_snapshot() -> dict[str, Any]:
         "photo_name": "",
         "estimated_weight_kg": 24.0,
         "untouched_confirmed": False,
+        "venue_pickup_deadline": None,
         "allergens": ["Dairy", "Nuts"],
         "halal_status": "verified by venue",
         "pickup_location": "Demo Hotel Dubai, Business Bay",
@@ -1037,7 +1091,7 @@ def _withdraw_accepted_offer(job: dict[str, Any], actor: str) -> str:
         and job.get("untouched_confirmed") is True
         and job.get("handling_history_confirmed") is True
         and float(job.get("estimated_weight_kg", 0)) >= 5
-        and _remaining_seconds(job) >= 35 * 60
+        and _remaining_seconds(job) >= 20 * 60
     )
     if can_reoffer_to_charity:
         job["status"] = "OFFERING"
@@ -1073,7 +1127,7 @@ def _withdraw_accepted_offer(job: dict[str, Any], actor: str) -> str:
             "pickup_eta_minutes": 20,
             **_safe_window_context(job),
         })
-        return "The accepted Food Bank offer was withdrawn. The Food Bank and logistics service were notified and their requests cancelled; the agent sent a new simulated offer to the charity because the confirmed safety window still allows it."
+        return "The accepted Food Bank offer was withdrawn. The Food Bank and logistics service were notified and their requests cancelled; the agent sent a new simulated charity offer because its estimated pickup still fits within the remaining prototype food-time estimate."
 
     job["cancelled"] = True
     job["current_tier"] = 3
@@ -1245,12 +1299,12 @@ def _answer_rescue_question(text: str, job: dict[str, Any]) -> str | None:
         )
         if weather_event:
             outputs = weather_event["metadata"].get("payload", {}).get("outputs", {})
-            return f"Weather context recorded for this rescue: {json.dumps(outputs, ensure_ascii=False)[:500]}. Weather is context only, not a food-safety decision."
+            return f"Weather record for this rescue: {json.dumps(outputs, ensure_ascii=False)[:500]}. Outdoor temperature feeds the prototype estimate only when outdoor was selected; this is not a food-safety decision."
         return "No weather reading is recorded for this rescue yet."
     if any(term in lowered for term in ("status", "accepted", "offer", "who", "what")):
         recipient = str(job.get("selected_recipient") or "no recipient has accepted yet")
         remaining_minutes = max(0, _remaining_seconds(job) // 60)
-        return f"Rescue {job['batch_id']} is {str(job.get('status', 'unknown')).replace('_', ' ').lower()}; {recipient}. The demo safe-window estimate has {remaining_minutes} minutes remaining."
+        return f"Rescue {job['batch_id']} is {str(job.get('status', 'unknown')).replace('_', ' ').lower()}; {recipient}. There are {remaining_minutes} minutes remaining in the prototype time estimate."
     return "I can help with this rescue’s status, pickup location, estimated pickup time, and recorded weather. What would you like to know?"
 
 
@@ -1259,6 +1313,13 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
     job.setdefault("clock_speed", 1)
     job.setdefault("clock_anchor", datetime.now(timezone.utc).isoformat())
     job.setdefault("event_id", "")
+    job.setdefault("venue_pickup_deadline", None)
+    if "human_food_pickup_eligible" not in job:
+        job["human_food_pickup_eligible"] = bool(
+            job.get("untouched_confirmed") is True
+            and job.get("handling_history_confirmed") is True
+            and _remaining_seconds(job) >= 60 * 60
+        )
     job.setdefault("photos", [])
     job.setdefault("observations", [])
     job.setdefault("unmatched", [])
@@ -1496,7 +1557,7 @@ def _event_summary(event_type: str, payload: dict[str, Any]) -> str:
         "ADHOC_REQUESTED": "No heads-up existed; an ad hoc simulated Food Bank request was recorded.",
         "ITEMS_PROPOSED": "The intake photo and menu items were proposed for review.",
         "CHEF_CONFIRMED": "The chef confirmed the intake details and untouched status.",
-        "WINDOW_COMPUTED": "The safe-window countdown and escalation point were set.",
+        "WINDOW_COMPUTED": "The prototype temperature-time estimate and escalation point were set.",
         "OFFER_SENT": f"An offer was sent to {payload.get('recipient', 'the next recipient')}.",
         "OFFER_DECLINED": f"The offer was declined: {payload.get('reason', 'no reason provided')}.",
         "OFFER_ACCEPTED": f"The offer was accepted by {payload.get('recipient', 'the recipient')}.",
@@ -1512,7 +1573,7 @@ def _event_summary(event_type: str, payload: dict[str, Any]) -> str:
         "INSPECTION_RESULT": "The recipient recorded which dishes can be accepted.",
         "ESCALATED": "The human-escalation threshold was reached.",
         "HUMAN_TAKEOVER": "An organiser took over the rescue.",
-        "WINDOW_EXPIRED": "The safe window expired; human-consumption routing stopped.",
+        "WINDOW_EXPIRED": "The prototype time estimate elapsed; human-food pickup stopped.",
         "WINDOW_EXPIRED_DECISION": (
             "The organiser chose " + ("compost collection." if payload.get("accept_compost") is True else "to close the rescue.")
         ),
@@ -1769,23 +1830,37 @@ def _initialize_safe_window(
 ) -> None:
     rescue_started_at = str(job.get("rescue_started_at") or datetime.now(timezone.utc).isoformat())
     cooked_at = job.get("cooked_at") or (event.get("cooked_at") if event else None)
-    policy = calculate_safe_window(
-        food_cooked_at=str(cooked_at) if cooked_at else None,
-        rescue_started_at=rescue_started_at,
-        weather=weather,
-    )
+    try:
+        policy = calculate_safe_window(
+            food_cooked_at=str(cooked_at or ""),
+            venue_setting=job.get("venue_setting", ""),
+            food_category=job.get("food_category", ""),
+            calculated_at=rescue_started_at,
+            weather=weather,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     policy["event_start_time"] = event.get("start") if event else None
-    policy["food_cooked_at"] = cooked_at
-    policy["reference_source"] = "recorded_cooked_time" if cooked_at else "confirmation_time_assumed"
-    policy["cooked_time_missing"] = cooked_at is None
+    policy["pickup_eta_minutes"] = DEMO_PICKUP_ETA_MINUTES
+    policy["pickup_eta_fits"] = (
+        policy["eligible_for_donation"]
+        and policy["remaining_seconds"] >= DEMO_PICKUP_ETA_MINUTES * 60
+    )
+    job["venue_pickup_deadline"] = policy["venue_pickup_deadline"]
+    job["human_food_pickup_eligible"] = policy["pickup_eta_fits"]
     job["remaining_safe_seconds"] = policy["remaining_seconds"]
     job["clock_anchor"] = rescue_started_at
     job["clock_stopped_at"] = None
     _record_tool_call(
         job,
         "compute_safe_window",
-        {"minutes": policy["remaining_minutes"], "policy": policy["policy"]},
-        "Apply the conservative demo window using the recorded cooked time, rescue start, and live ambient weather. If cooked time is missing, start at chef confirmation rather than the scheduled event start. Weather may shorten but never extend the window.",
+        {
+            "minutes": policy["remaining_minutes"],
+            "venue_setting": policy["venue_setting"],
+            "food_category": policy["food_category"],
+            "policy": policy["policy"],
+        },
+        "Calculate a prototype pickup estimate from the entered cooked time, venue setting, and temperature band.",
     )
     _append_job_event(job, "WINDOW_COMPUTED", "agent", False, policy)
 
@@ -1813,12 +1888,17 @@ def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
         job,
         "get_weather",
         weather_location,
-        "Fetch live ambient context. Hot weather may shorten the conservative demo window; weather never extends it.",
+        "Fetch live outdoor temperature for the selected prototype estimate; indoor calculations use a 23°C assumption.",
     )
     _initialize_safe_window(job, event, weather)
+    event_origin = (
+        [float(event_longitude), float(event_latitude)]
+        if isinstance(event_latitude, (int, float)) and isinstance(event_longitude, (int, float))
+        else []
+    )
     for name, inputs, rationale in [
         ("rank_recipients", {"recipient_names": ["Kitchens and charities", "Food Bank", "Compost"]}, "Rank allowed destinations for the current event."),
-        ("estimate_eta", {"origin": [55.2708, 25.2048], "destination": [55.31, 25.22]}, "Estimate the route with straight-line fallback."),
+        ("estimate_eta", {"origin": event_origin, "destination": []}, "Use the labelled demo estimate because verified recipient coordinates and live routing are not configured."),
     ]:
         _record_tool_call(job, name, inputs, rationale)
 
@@ -1828,8 +1908,9 @@ def _run_intake_tool_loop(job: dict[str, Any], event: dict[str, Any]) -> None:
         "confirmed_items": detected_names,
         "remaining_minutes": _remaining_seconds(job) // 60,
         "pickup_eta_minutes": 20,
+        "safety_buffer_minutes": 0,
     }
-    _record_tool_call(job, "send_offer", offer_inputs, "Send an offer only after policy-approved intake.")
+    _record_tool_call(job, "send_offer", offer_inputs, "Send an offer only after the remaining prototype food-time estimate, estimated pickup, and staff confirmation pass policy.")
 
 
 def _run_existing_rescue(
@@ -1838,6 +1919,11 @@ def _run_existing_rescue(
     charity_response: str,
     remaining_safe_minutes: int | None = None,
 ) -> dict[str, Any]:
+    remaining_minutes = (
+        max(0, _remaining_seconds(job) // 60)
+        if remaining_safe_minutes is None
+        else max(0, remaining_safe_minutes)
+    )
     request = RescueRunRequest(
         batch_id=job["batch_id"],
         venue_name=job["venue_name"],
@@ -1848,13 +1934,9 @@ def _run_existing_rescue(
         handling_history_confirmed=job.get("handling_history_confirmed") is True,
         allergens_from_menu=job["allergens"],
         halal_status="verified_by_venue",
-        remaining_safe_minutes=(
-            max(0, _remaining_seconds(job) // 60)
-            if remaining_safe_minutes is None
-            else remaining_safe_minutes
-        ),
+        remaining_safe_minutes=remaining_minutes,
         pickup_eta_minutes=20,
-        safety_buffer_minutes=15,
+        safety_buffer_minutes=0,
         food_bank_response=food_bank_response,
         food_bank_decline_reason=job["food_bank_decline_reason"],
         charity_response=charity_response,
@@ -1862,7 +1944,7 @@ def _run_existing_rescue(
         pickup_location=job["pickup_location"],
         food_bank_location="Simulated community partner",
         charity_location="Simulated registered charity hub",
-        collection_deadline=job.get("estimated_pickup_at") or _estimated_pickup_at(job),
+        collection_deadline=job.get("venue_pickup_deadline") or "",
         estimated_pickup_at=job.get("estimated_pickup_at") or _estimated_pickup_at(job),
     )
     return run_rescue(request)
@@ -1896,9 +1978,9 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         job["clock_stopped_at"] = job["clock_anchor"]
         job["window_expired_at"] = job["clock_stopped_at"]
         reason = (
-            "the food safety window expired before recipient handover"
+            "the prototype time estimate elapsed before recipient handover"
             if expired_status == "PICKED_UP"
-            else "the food safety window expired before collection"
+            else "the prototype time estimate elapsed before collection"
         )
         _notify_rescue_plan_cancelled(
             job,
@@ -1909,7 +1991,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
         if expired_status in {"ACCEPTED", "PICKED_UP"}:
             revoke_demo_rescue(
                 job["batch_id"],
-                RescueRevokeRequest(reason="Food safety window expired before recipient handover."),
+                RescueRevokeRequest(reason="The prototype time estimate elapsed before recipient handover."),
                 authorization=f"Bearer {create_portal_capabilities(job['batch_id'])['organiser']}",
             )
         job["status"] = "WINDOW_EXPIRED"
@@ -2293,6 +2375,36 @@ def post_job_command(
         elif event_type == "CHEF_CONFIRMED":
             if job["status"] != "DRAFT":
                 raise HTTPException(status_code=409, detail="This job intake is already confirmed.")
+            if payload.get("pickup_plan_confirmed") is not True:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Review the prototype estimate and confirm the cooked time, food type, and venue setting.",
+                )
+            venue_setting = payload.get("venue_setting")
+            if venue_setting not in {"indoor", "outdoor"}:
+                raise HTTPException(status_code=422, detail="Choose whether the food is indoors or outdoors.")
+            food_category = payload.get("food_category")
+            if food_category not in {"cooked_perishable", "low_risk"}:
+                raise HTTPException(status_code=422, detail="Choose the food type for the prototype estimate.")
+            cooked_at_value = str(payload.get("cooked_at") or "").strip()
+            if not cooked_at_value and job.get("event_id"):
+                selected_event = get_food_event(job["event_id"])
+                cooked_at_value = str((selected_event or {}).get("cooked_at") or "").strip()
+            try:
+                cooked_at = _parse_utc_datetime(cooked_at_value)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Enter a valid food cooked time.",
+                ) from exc
+            if cooked_at > datetime.now(timezone.utc):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Food cooked time cannot be in the future.",
+                )
+            job["venue_setting"] = venue_setting
+            job["food_category"] = food_category
+            job["cooked_at"] = cooked_at.isoformat()
             if payload.get("quick_rescue") is True:
                 job["event_id"] = ""
                 job["observations"] = []
@@ -2334,7 +2446,12 @@ def post_job_command(
                     payload.get("intake_method") in {"description", "combined"}
                     and bool(str(payload.get("voice_note", "")).strip() or payload.get("confirmed_new_items"))
                 )
-                if not job.get("observations") and not job.get("unmatched") and not description_intake:
+                menu_selection_intake = (
+                    payload.get("intake_method") == "menu_selection"
+                    and bool(dishes)
+                    and set(dishes).issubset(menu_names)
+                )
+                if not job.get("observations") and not job.get("unmatched") and not description_intake and not menu_selection_intake:
                     raise HTTPException(status_code=409, detail="Analyze at least one leftover photo before confirming the rescue.")
                 detected_items = {
                     item["menu_item"]
@@ -2344,12 +2461,14 @@ def post_job_command(
                 photo_items = detected_items | {
                     str(item).strip() for item in job.get("unmatched", [])
                 }
-                if not description_intake and not set(dishes).issubset(photo_items):
+                if not description_intake and not menu_selection_intake and not set(dishes).issubset(photo_items):
                     raise HTTPException(status_code=422, detail="A dish must be detected in the leftover photo before it can be included.")
                 job.update({
                     "event_name": event["name"],
                     "venue_name": event["venue"],
+                    "contact": event.get("contact", ""),
                     "pickup_location": event.get("pickup_location") or event["venue"],
+                    "cooked_at": cooked_at.isoformat(),
                     "pickup_location_coordinates": (
                         {"latitude": event["location_latitude"], "longitude": event["location_longitude"]}
                         if event.get("location_latitude") is not None and event.get("location_longitude") is not None
@@ -2387,7 +2506,7 @@ def post_job_command(
                     "pickup_location": str(payload["pickup_location"]).strip(),
                     "pickup_location_coordinates": payload.get("pickup_location_coordinates"),
                     "food_summary": str(payload["food_description"]).strip(),
-                    "cooked_at": str(payload.get("cooked_at") or datetime.now(timezone.utc).isoformat()),
+                    "cooked_at": cooked_at.isoformat(),
                     "halal_status": "not recorded for quick rescue",
                 })
             untouched = payload.get("untouched_confirmed") is True
@@ -2530,7 +2649,7 @@ def post_job_command(
                     job,
                     "get_weather",
                     weather_location,
-                    "Fetch live ambient context. Hot weather may shorten the conservative demo window; weather never extends it.",
+                    "Fetch live outdoor temperature for the selected prototype estimate; indoor calculations use a 23°C assumption.",
                 )
                 _initialize_safe_window(job, None, weather)
             _checkpoint_job_clock(job)
@@ -2571,6 +2690,7 @@ def post_job_command(
                 "used_history": job["planner_history_summary"],
             })
             _log_judgement_fallback(job, "recipient_option_selection", option_metadata)
+            remaining_for_offer = _remaining_seconds(job)
             policy = safety_gate(
                 {
                     "batch_id": batch_id,
@@ -2578,9 +2698,14 @@ def post_job_command(
                         bool(job.get("approved_items")) if job.get("event_id") else True
                     ),
                     "handling_history_confirmed": job.get("handling_history_confirmed") is True,
-                    "remaining_safe_minutes": max(0, _remaining_seconds(job) // 60),
+                    "remaining_safe_minutes": (
+                        max(0, remaining_for_offer // 60)
+                        if job.get("human_food_pickup_eligible") is True
+                        and remaining_for_offer >= 60 * 60
+                        else 0
+                    ),
                     "pickup_eta_minutes": 20,
-                    "safety_buffer_minutes": 15,
+                    "safety_buffer_minutes": 0,
                 }
             )
             if policy["safety_eligible"] and chosen_recipient is not None:
@@ -2603,6 +2728,29 @@ def post_job_command(
                     eta_min=20,
                     estimated_pickup_at=estimated_pickup_at,
                 )
+                offer_record = create_record(
+                    "uae-food-bank" if not charity_route else "registered-charity",
+                    {
+                        "request_type": "food_donation_request",
+                        "batch_id": batch_id,
+                        "event_id": job.get("event_id", ""),
+                        "event_name": job.get("event_name", ""),
+                        "venue_name": job.get("venue_name", ""),
+                        "contact": job.get("contact", ""),
+                        "items": list(job.get("dishes", [])),
+                        "food_summary": job.get("food_summary", ""),
+                        "cooked_at": job.get("cooked_at"),
+                        "estimated_weight_kg": job.get("estimated_weight_kg", 0),
+                        "pickup_location": job.get("pickup_location", ""),
+                        "estimated_pickup_at": estimated_pickup_at,
+                        "remaining_safe_seconds": remaining_for_offer,
+                        "allergens": list(job.get("allergens", [])),
+                        "halal_status": job.get("halal_status", ""),
+                        "simulated": True,
+                    },
+                    "SIMULATED_REQUESTED",
+                )
+                job["food_donation_request_record_id"] = offer_record["id"]
                 _append_job_event(job, "OFFER_SENT", "agent", True, {
                     "recipient": recipient_name,
                     "recipient_id": recipient_id,
@@ -2617,7 +2765,18 @@ def post_job_command(
                     job["rungs"][tier]["attempts"].append(
                         {"recipient": "Human-consumption route", "state": "blocked", "reason": reason}
                     )
-                if _remaining_seconds(job) > 0:
+                if 0 < _remaining_seconds(job) < 60 * 60:
+                    job["status"] = "HUMAN_TAKEOVER"
+                    job["cancelled"] = True
+                    _append_job_event(job, "HUMAN_CONSUMPTION_BLOCKED", "agent", True, {
+                        "reason": reason,
+                        "recommendation": (
+                            "No off-site pickup offer was sent because less than 60 minutes remain "
+                            "under the prototype estimate. Follow the venue's food-safety procedure; "
+                            "this estimate does not determine whether food may be consumed."
+                        ),
+                    })
+                elif _remaining_seconds(job) > 0:
                     _run_existing_rescue(job, "decline", "decline")
                     job["status"] = "COMPOST_REQUESTED"
                     _ensure_compost_otp(job)
@@ -2677,6 +2836,7 @@ def post_job_command(
                             "confirmed_items": job.get("approved_items", job.get("dishes", [])),
                             "remaining_minutes": max(0, _remaining_seconds(job) // 60),
                             "pickup_eta_minutes": 20,
+                            "safety_buffer_minutes": 0,
                             **_safe_window_context(job),
                         },
                         "Send the next eligible simulated offer after replanning.",
@@ -2687,6 +2847,29 @@ def post_job_command(
                         "pickup_eta_minutes": 20,
                         **_safe_window_context(job),
                     })
+                    charity_offer_record = create_record(
+                        "registered-charity",
+                        {
+                            "request_type": "food_donation_request",
+                            "batch_id": batch_id,
+                            "event_id": job.get("event_id", ""),
+                            "event_name": job.get("event_name", ""),
+                            "venue_name": job.get("venue_name", ""),
+                            "contact": job.get("contact", ""),
+                            "items": list(job.get("dishes", [])),
+                            "food_summary": job.get("food_summary", ""),
+                            "cooked_at": job.get("cooked_at"),
+                            "estimated_weight_kg": job.get("estimated_weight_kg", 0),
+                            "pickup_location": job.get("pickup_location", ""),
+                            "estimated_pickup_at": job.get("estimated_pickup_at"),
+                            "remaining_safe_seconds": max(0, _remaining_seconds(job)),
+                            "allergens": list(job.get("allergens", [])),
+                            "halal_status": job.get("halal_status", ""),
+                            "simulated": True,
+                        },
+                        "SIMULATED_REQUESTED",
+                    )
+                    job["food_donation_request_record_id"] = charity_offer_record["id"]
                 else:
                     job["charity_decline_reason"] = reason
                     _append_job_event(job, event_type, command.actor, True, {"recipient": recipient, "reason": reason})
@@ -2707,8 +2890,8 @@ def post_job_command(
                     )
                     _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {"reason": "all recipients declined"})
             else:
-                if _remaining_seconds(job) // 60 < 35:
-                    cancellation_reason = "Safe window no longer covers pickup ETA and buffer."
+                if _remaining_seconds(job) < 20 * 60:
+                    cancellation_reason = "The prototype time estimate no longer covers the estimated pickup time."
                     _run_existing_rescue(
                         job,
                         "decline",
@@ -3162,7 +3345,7 @@ def post_job_command(
                     "reason": "residual from partial acceptance",
                     "items": declined_items,
                     "weight_kg": residual_kg,
-                    "note": "Compost is a booking — not blocked by safe window",
+                    "note": "Compost is a booking — not blocked by the venue pickup deadline",
                 })
             else:
                 job["status"] = "ACCEPTED"
@@ -3246,7 +3429,7 @@ def post_job_command(
                 })
         elif event_type == "WINDOW_EXPIRED_DECISION":
             if job["status"] != "WINDOW_EXPIRED":
-                raise HTTPException(status_code=409, detail="There is no expired safety window awaiting a decision.")
+                raise HTTPException(status_code=409, detail="There is no passed venue pickup deadline awaiting a decision.")
             accept_compost = payload.get("accept_compost")
             if not isinstance(accept_compost, bool):
                 raise HTTPException(status_code=422, detail="Choose whether to request compost collection.")
@@ -3257,7 +3440,7 @@ def post_job_command(
                 "accept_compost": accept_compost,
                 "decided_at": decision_at,
                 "reason": (
-                    "The organiser accepted compost collection after the food safety window expired."
+                    "The organiser accepted compost collection after the venue pickup deadline passed."
                     if accept_compost
                     else "The organiser declined compost collection and closed the rescue."
                 ),
@@ -3272,12 +3455,12 @@ def post_job_command(
                 _record_tool_call(
                     job,
                     "request_compost_booking",
-                    {"reason": "organiser accepted compost after safe-window expiry", "weight_kg": job["estimated_weight_kg"]},
-                    "The organiser approved a compost collection request after the human-food safety window closed.",
+                    {"reason": "organiser accepted compost after the venue pickup deadline passed", "weight_kg": job["estimated_weight_kg"]},
+                    "The organiser approved a compost collection request after the venue pickup deadline passed.",
                     force_compost=True,
                 )
                 _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {
-                    "reason": "organiser approved compost after safe-window expiry",
+                    "reason": "organiser approved compost after the venue pickup deadline passed",
                     "decided_at": decision_at,
                 })
             else:
@@ -3285,7 +3468,7 @@ def post_job_command(
                 job["current_tier"] = 0
                 job["outcome"] = "window_expired_closed_without_compost"
                 _append_job_event(job, "RESCUE_CLOSED", "organiser", False, {
-                    "reason": "The organiser declined compost collection after the food safety window expired.",
+                    "reason": "The organiser declined compost collection after the venue pickup deadline passed.",
                     "decided_at": decision_at,
                 })
                 _append_job_event(job, "AUDIT_SEALED", "system", False, {
@@ -3352,7 +3535,7 @@ def post_partner_reply(
         recipient_options = legal_recipient_options(job, get_recipient_stats())
         chosen_option, option_selection = select_legal_option(recipient_options, job)
         _append_job_event(job, "JUDGEMENT_OPTIONS", "agent", False, {
-            "input_summary": "current job quantity, safe window, and recipient history",
+            "input_summary": "current job quantity, venue pickup deadline, and recipient history",
             "options_considered": recipient_options,
             "chosen_option": chosen_option.get("id") if chosen_option else None,
             "rationale": option_selection.get("rationale", "No legal option was available."),
@@ -3461,7 +3644,7 @@ def post_partner_reply(
             "counter": (
                 f"Could you collect {float(selected['quantity_kg']):g} kg within "
                 f"{int(selected['pickup_within_minutes'])} minutes? This revised pickup "
-                "time fits the remaining safe window."
+                "time fits within the prototype estimate."
                 if action_id == "counter" and "quantity_kg" in selected and "pickup_within_minutes" in selected
                 else "Could you confirm whether a revised quantity or pickup time works for you?"
             ),
@@ -3791,6 +3974,45 @@ def post_demo_rescue(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     _require_portal_capability(request.batch_id, authorization, {"organiser"})
+    now = datetime.now(timezone.utc)
+    if request.untouched_confirmed:
+        if request.pickup_plan_confirmed is not True:
+            raise HTTPException(
+                status_code=422,
+                detail="Review the prototype estimate and confirm the cooked time, food type, and venue setting.",
+            )
+        if request.venue_setting not in {"indoor", "outdoor"}:
+            raise HTTPException(status_code=422, detail="Choose whether the food is indoors or outdoors.")
+        if request.food_category not in {"cooked_perishable", "low_risk"}:
+            raise HTTPException(status_code=422, detail="Choose the food type for the prototype estimate.")
+        try:
+            estimate = _estimate_food_safety(
+                food_cooked_at=request.cooked_at,
+                venue_setting=request.venue_setting or "",
+                food_category=request.food_category or "",
+                latitude=request.pickup_latitude,
+                longitude=request.pickup_longitude,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not estimate["pickup_eta_fits"]:
+            raise HTTPException(
+                status_code=422,
+                detail="The prototype estimate does not allow an off-site pickup offer. Follow the venue food-safety procedure.",
+            )
+        pickup_eta_seconds = DEMO_PICKUP_ETA_MINUTES * 60
+        request = request.model_copy(update={
+            "remaining_safe_minutes": estimate["remaining_minutes"],
+            "pickup_eta_minutes": DEMO_PICKUP_ETA_MINUTES,
+            "safety_buffer_minutes": 0,
+            "collection_deadline": estimate["venue_pickup_deadline"],
+            "estimated_pickup_at": (now + timedelta(minutes=DEMO_PICKUP_ETA_MINUTES)).isoformat(),
+        })
+    else:
+        request = request.model_copy(update={
+            "remaining_safe_minutes": 0,
+            "safety_buffer_minutes": 0,
+        })
     existing_events = list_events(request.batch_id)
     if any(
         event["event_type"] in {
@@ -3900,7 +4122,7 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
         attempts = int(job.get("pickup_code_attempts", 0))
         if attempts >= 5:
             raise HTTPException(status_code=429, detail="Pickup code entry is locked after five failed attempts.")
-        if not secrets.compare_digest(_normalize_one_time_code(request.pickup_code), str(job["pickup_code"])):
+        if not _matches_custody_code(request.pickup_code, str(job["pickup_code"]), 8):
             job["pickup_code_attempts"] = attempts + 1
             save_job(batch_id, job)
             add_event(
@@ -3937,7 +4159,7 @@ def _record_custody_action(batch_id: str, request: CustodyAction) -> dict[str, A
     attempts = int(job.get("delivery_pin_attempts", 0))
     if attempts >= 5:
         raise HTTPException(status_code=429, detail="PIN entry is locked after five failed attempts.")
-    if not secrets.compare_digest(_normalize_one_time_code(request.handover_pin), str(job["delivery_pin"])):
+    if not _matches_custody_code(request.handover_pin, str(job["delivery_pin"]), 6):
         job["delivery_pin_attempts"] = attempts + 1
         save_job(batch_id, job)
         add_event(

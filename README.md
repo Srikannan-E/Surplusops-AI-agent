@@ -75,16 +75,15 @@ Potential staff-time savings, disposal savings, reporting value, and willingness
 
 ### Demo safety window
 
-The current implementation uses an explicitly illustrative deterministic policy:
+The intake confirmation asks staff to verify when the food was cooked, choose indoor air-conditioned or outdoor conditions, and identify cooked/perishable food or dry/low-risk food. The prototype calculates an illustrative time limit from those choices:
 
-- 60-minute baseline.
-- 45-minute maximum when available weather is warmer than 25°C.
-- 30-minute maximum when available weather is warmer than 32°C.
-- Elapsed time is measured from the recorded cooked time when available, otherwise the event/rescue time reference used by the workflow.
-- Weather is fetched from Open-Meteo when usable event coordinates are available. Missing or unavailable weather is reported; it is not fabricated.
-- Pickup ETA and a buffer are checked against the remaining estimate before a simulated offer is made.
+- Indoors uses an assumed 23°C; outdoors requires a current Open-Meteo temperature.
+- Cooked/perishable food uses a 4-hour limit below 25°C, 2 hours from 25°C to below 32°C, and 1 hour at 32°C or above.
+- The explicitly selected dry/low-risk category uses a 6-hour limit.
+- The calculation starts from the entered cooked time. At least 60 minutes must remain before the prototype permits an off-site offer; the separately displayed pickup ETA is a 20-minute demo estimate.
+- If live outdoor weather is unavailable, the application makes no outdoor estimate and does not send an offer.
 
-These are **demo assumptions**, not validated UAE food-safety thresholds. The result is not a food-safety determination. A real deployment requires qualified food-safety review and approved jurisdiction-specific policies.
+These are **user-supplied prototype assumptions**, not validated UAE food-safety thresholds or approved regulatory guidance. The temperature-danger-zone reference and time limits shown in the UI are not a food-safety determination and must not be used to decide whether food is safe to eat or donate. Follow venue procedures and applicable authority guidance; a real deployment requires qualified food-safety review and approved jurisdiction-specific policies.
 
 ### Recipient, logistics, and fallback flow
 

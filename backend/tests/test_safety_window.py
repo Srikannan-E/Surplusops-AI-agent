@@ -4,56 +4,73 @@ from app.domain.safety_window import calculate_safe_window
 
 
 class SafetyWindowTests(unittest.TestCase):
-    def test_subtracts_elapsed_time_since_event_start(self):
+    def test_indoor_perishable_estimate_uses_23_degree_assumption(self):
         result = calculate_safe_window(
-            food_cooked_at="2026-12-28T10:00:00+00:00",
-            rescue_started_at="2026-12-28T10:20:00+00:00",
-            weather={"available": True, "temperature_c": 20},
+            food_cooked_at="2026-12-28T08:00:00+00:00",
+            venue_setting="indoor",
+            food_category="cooked_perishable",
+            calculated_at="2026-12-28T10:00:00+00:00",
+            weather={"available": True, "temperature_c": 40},
         )
 
-        self.assertEqual(result["remaining_minutes"], 40)
-        self.assertEqual(result["elapsed_since_reference_minutes"], 20)
+        self.assertEqual(result["remaining_seconds"], 2 * 60 * 60)
+        self.assertEqual(result["max_window_minutes"], 240)
+        self.assertEqual(result["ambient_temperature_c"], 23.0)
+        self.assertEqual(result["temperature_source"], "prototype indoor assumption")
+        self.assertTrue(result["eligible_for_donation"])
         self.assertTrue(result["assumed"])
 
-    def test_warm_and_hot_weather_reduce_but_never_extend_window(self):
+    def test_outdoor_temperature_sets_perishable_time_limit(self):
         common = {
-            "food_cooked_at": None,
-            "rescue_started_at": "2026-12-28T10:00:00+00:00",
+            "food_cooked_at": "2026-12-28T09:00:00+00:00",
+            "venue_setting": "outdoor",
+            "food_category": "cooked_perishable",
+            "calculated_at": "2026-12-28T10:00:00+00:00",
         }
+        hot = calculate_safe_window(**common, weather={"available": True, "temperature_c": 35})
         warm = calculate_safe_window(**common, weather={"available": True, "temperature_c": 28})
-        hot = calculate_safe_window(**common, weather={"available": True, "temperature_c": 36})
-        cool = calculate_safe_window(**common, weather={"available": True, "temperature_c": 18})
+        mild = calculate_safe_window(**common, weather={"available": True, "temperature_c": 24})
 
-        self.assertEqual((warm["remaining_minutes"], hot["remaining_minutes"], cool["remaining_minutes"]), (45, 30, 60))
+        self.assertEqual(hot["max_window_minutes"], 60)
+        self.assertEqual(hot["remaining_seconds"], 0)
+        self.assertEqual(warm["max_window_minutes"], 120)
+        self.assertEqual(warm["remaining_seconds"], 60 * 60)
+        self.assertEqual(mild["max_window_minutes"], 240)
+        self.assertEqual(mild["remaining_seconds"], 3 * 60 * 60)
 
-    def test_unavailable_weather_does_not_increase_the_base_window(self):
+    def test_low_risk_food_uses_prototype_six_hour_limit(self):
         result = calculate_safe_window(
-            food_cooked_at=None,
-            rescue_started_at="2026-12-28T10:00:00+00:00",
-            weather={"available": False},
+            food_cooked_at="2026-12-28T08:00:00+00:00",
+            venue_setting="outdoor",
+            food_category="low_risk",
+            calculated_at="2026-12-28T10:00:00+00:00",
+            weather={"available": True, "temperature_c": 42},
         )
 
-        self.assertEqual(result["remaining_minutes"], 60)
-        self.assertIsNone(result["ambient_temperature_c"])
+        self.assertEqual(result["max_window_minutes"], 360)
+        self.assertEqual(result["remaining_seconds"], 4 * 60 * 60)
+        self.assertTrue(result["eligible_for_donation"])
+        self.assertIn("not an official UAE", result["disclaimer"])
 
-    def test_future_event_start_does_not_create_extra_time(self):
-        result = calculate_safe_window(
-            food_cooked_at="2026-12-28T11:00:00+00:00",
-            rescue_started_at="2026-12-28T10:00:00+00:00",
-            weather={"available": True, "temperature_c": 18},
-        )
+    def test_outdoor_weather_unavailable_does_not_assume_temperature(self):
+        with self.assertRaisesRegex(ValueError, "Live outdoor temperature is unavailable"):
+            calculate_safe_window(
+                food_cooked_at="2026-12-28T08:00:00+00:00",
+                venue_setting="outdoor",
+                food_category="cooked_perishable",
+                calculated_at="2026-12-28T09:00:00+00:00",
+                weather={"available": False},
+            )
 
-        self.assertEqual(result["remaining_minutes"], 60)
-
-    def test_uses_second_precision_at_the_expiry_boundary(self):
-        result = calculate_safe_window(
-            food_cooked_at="2026-12-28T10:00:00+00:00",
-            rescue_started_at="2026-12-28T10:59:59+00:00",
-            weather={"available": True, "temperature_c": 20},
-        )
-
-        self.assertEqual(result["remaining_seconds"], 1)
-        self.assertEqual(result["remaining_minutes"], 0)
+    def test_rejects_missing_invalid_or_future_cooked_time(self):
+        for cooked_at in ("", "not-a-time", "2026-12-28T11:00:00+00:00"):
+            with self.subTest(cooked_at=cooked_at), self.assertRaises(ValueError):
+                calculate_safe_window(
+                    food_cooked_at=cooked_at,
+                    venue_setting="indoor",
+                    food_category="cooked_perishable",
+                    calculated_at="2026-12-28T10:00:00+00:00",
+                )
 
 
 if __name__ == "__main__":

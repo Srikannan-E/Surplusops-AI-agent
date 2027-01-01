@@ -353,8 +353,8 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
     window_payload = _event_payload(window_event) if window_event else {}
     window_start = surplus_event.get("created_at") if surplus_event else None
     window_seconds = _safe_float(window_payload.get("remaining_seconds"))
-    expiry = None
-    if window_start and window_seconds is not None:
+    expiry = window_payload.get("venue_pickup_deadline")
+    if not expiry and window_start and window_seconds is not None:
         try:
             start_dt = datetime.fromisoformat(window_start.replace("Z", "+00:00"))
             expiry = (start_dt + timedelta(seconds=window_seconds)).isoformat()
@@ -367,14 +367,18 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
         and _event_payload(event).get("name") == "get_weather"
     ), None)
     weather_output = _event_payload(weather_event).get("outputs", {}) if weather_event else {}
-    temperature = weather_output.get("temperature_c") if isinstance(weather_output, dict) else None
+    temperature = window_payload.get("ambient_temperature_c")
+    temperature_source = window_payload.get("temperature_source")
+    temperature_time = _local_time(window_event.get("created_at"), zone) if window_event else "not recorded"
+    if not isinstance(temperature, (int, float)):
+        temperature = weather_output.get("temperature_c") if isinstance(weather_output, dict) else None
+        temperature_source = weather_output.get("source") if isinstance(weather_output, dict) else None
+        temperature_time = _local_time(weather_event.get("created_at"), zone) if weather_event else "not recorded"
     if not isinstance(temperature, (int, float)):
         temperature = "no live reading"
         temperature_source = "not recorded"
-        temperature_time = "not recorded"
     else:
-        temperature_source = str(weather_output.get("source") or "not recorded")
-        temperature_time = _local_time(weather_event.get("created_at"), zone)
+        temperature_source = str(temperature_source or "not recorded")
 
     meal_rate = float(os.getenv("MEALS_PER_KG", "0.4"))
     co2_factor = _safe_float(os.getenv("CO2E_KG_PER_KG"))
@@ -520,6 +524,8 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
         reason = str(payload.get("reason") or "not recorded")
         code = {
             "safe window expired": "window_expired",
+            "the venue-approved pickup deadline passed before recipient handover": "venue_pickup_deadline_passed",
+            "the venue-approved pickup deadline passed before collection": "venue_pickup_deadline_passed",
             "all recipients declined": "no_recipient_accepted",
             "untouched status not confirmed": "marked_unsafe_by_chef",
         }.get(reason, reason.replace(" ", "_"))
@@ -630,6 +636,11 @@ def build_record(job_id: str, variant: str = "auto") -> RecordData:
             "service_end": _local_time(end_service.get("created_at"), zone) if end_service else "not recorded",
             "safe_window_start": _local_time(window_start, zone),
             "safe_window_expiry": _local_time(expiry, zone),
+            "venue_setting": window_payload.get("venue_setting", "not recorded"),
+            "food_category": window_payload.get("food_category", "not recorded"),
+            "prototype_time_limit_minutes": window_payload.get("max_window_minutes", "not recorded"),
+            "prototype_policy": window_payload.get("policy", "not recorded"),
+            "prototype_disclaimer": window_payload.get("disclaimer", "not recorded"),
             "window_expired": (
                 _event(events, "WINDOW_EXPIRED") is not None
                 if window_event is not None else "not recorded"

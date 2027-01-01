@@ -127,7 +127,7 @@ class JudgementTests(unittest.TestCase):
         counter = next(action for action in actions if action["id"] == "counter")
         self.assertEqual(counter["quantity_kg"], 20)
         self.assertEqual(counter["items"], ["Vegetable biryani"])
-        self.assertEqual(counter["pickup_within_minutes"], 25)
+        self.assertEqual(counter["pickup_within_minutes"], 40)
 
         def unavailable_model(*_args, **_kwargs):
             raise RuntimeError("model unavailable")
@@ -140,7 +140,7 @@ class JudgementTests(unittest.TestCase):
         )
         self.assertEqual(selected["id"], "counter")
 
-        self.job["remaining_safe_seconds"] = 34 * 60
+        self.job["remaining_safe_seconds"] = 19 * 60
         self.assertEqual(
             [action["id"] for action in legal_reply_actions(reply, self.job)],
             ["decline"],

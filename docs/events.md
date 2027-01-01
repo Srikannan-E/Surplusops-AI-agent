@@ -48,7 +48,7 @@ DRAFT / EVENT_READY
   └─ END_OF_SERVICE_CONFIRMED(some_left | not_sure)
        ├─ no heads-up → ADHOC_REQUESTED
        └─ photo analysis and chef confirmation
-            ├─ SURPLUS_CONFIRMED → countdown → OFFERING
+            ├─ cooked time + venue setting + food type + staff confirmation → estimate → OFFERING
             └─ uncertain / unsafe → compost-only path
 
 OFFERING → OFFER_ACCEPTED | OFFER_DECLINED → REPLAN
@@ -57,11 +57,11 @@ OFFERING → OFFER_ACCEPTED | OFFER_DECLINED → REPLAN
        → COMPOST_SCHEDULED → COMPOST_CONFIRMED → AUDIT_SEALED
 ```
 
-The countdown stays stopped in `DRAFT`. It starts only when the chef confirms leftover items and their untouched, back-of-house handling history. Without that handling-history confirmation, deterministic policy prevents offers to people. `not_sure` can be reviewed and explicitly changed to `some_left`; a no-surplus outcome is final.
+The countdown stays stopped in `DRAFT`. Before confirming surplus, venue staff must provide the cooked time, choose indoor or outdoor conditions, choose the food type, and confirm the displayed estimate. Indoors uses an assumed 23°C; outdoors requires a live Open-Meteo reading. The prototype applies the illustrative time bands shown in the intake screen and requires at least 60 minutes to remain before an off-site offer can be sent. Outdoor estimates fail closed when live weather is unavailable. These time bands are not verified UAE guidance or a food-safety determination. Without confirmation that food is untouched and its handling history is known, deterministic policy prevents offers to people. `not_sure` can be reviewed and explicitly changed to `some_left`; a no-surplus outcome is final.
 
-The dashboard and portals display the server-reported remaining safe time directly; they do not apply a second client-side countdown. The job snapshot poll refreshes once per second, so the selected demo clock speed is applied only by the backend.
+The dashboard and portals display time remaining in the prototype estimate; it is not a validated food-safety limit or advice. They do not apply a second client-side countdown. The job snapshot poll refreshes once per second, so the selected demo clock speed is applied only by the backend. Weather affects the calculation only when outdoor is selected; indoor uses the stated 23°C assumption.
 
-Every `OFFER_SENT` includes an `estimated_pickup_at` timestamp based on the configured pickup ETA. If the remaining safe window cannot cover pickup and the safety buffer, `RESCUE_PLAN_CANCELLED` records notices to both recipient simulations and, when logistics has started, the logistics simulation. The console's accepted/tracking panel displays plan events newest first.
+Every `OFFER_SENT` includes an `estimated_pickup_at` timestamp. The current prototype ETA is a roughly 20-minute demo estimate, not live routing; no real recipient coordinates or route service are configured, so it must not be presented as accurate travel time. The server recalculates the prototype estimate before sending an offer and blocks offers if the 60-minute minimum or demo ETA check fails. If an accepted plan is later cancelled, `RESCUE_PLAN_CANCELLED` records notices to both recipient simulations and, when logistics has started, the logistics simulation. The console's accepted/tracking panel displays plan events newest first.
 
 The Food Bank portal shows event-card notices while the job is in `DRAFT`; when a rescue starts, it replaces that notice view with the current rescue offer rather than appending the offer to the event details. After acceptance, the dashboard displays the driver's one-time pickup code. Once pickup is recorded, the Food Bank portal's accepted-offer view displays the one-time delivery PIN for the driver to confirm handover; the PIN endpoint is available only after pickup. Accepted-job snapshots restore missing pickup credentials for older jobs; scheduler persistence preserves private credentials while omitting them from public snapshots.
 
@@ -92,4 +92,4 @@ The event envelope includes event ID, sequence, timestamp, actor, simulated flag
 
 ## Assumptions
 
-All partner records and partner acknowledgements are simulations. The size-class labels, standby workflow, reminder timing, and any collection slot are illustrative and unverified. They must not be presented as UAE Food Bank requirements. Safe-window policy values are demo placeholders, not food-safety advice.
+All partner records and partner acknowledgements are simulations. The size-class labels, standby workflow, reminder timing, and any collection slot are illustrative and unverified. They must not be presented as UAE Food Bank requirements. The venue enters the cooked time and selects indoor or outdoor conditions; SafiOps then calculates an illustrative prototype estimate using the disclosed assumptions above. These assumptions are not verified UAE requirements or a food-safety determination. The displayed pickup ETA is a prototype estimate, not a live routing result or guarantee.

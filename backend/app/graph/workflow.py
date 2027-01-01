@@ -60,9 +60,9 @@ def safety_gate(state: RescueState) -> RescueState:
     elif not handling_known:
         reason = "Food handling and temperature history is unknown."
     elif not enough_time:
-        reason = "Estimated pickup ETA plus safety buffer exceeds remaining window."
+        reason = "The estimated pickup would take longer than the remaining prototype food-time estimate."
     else:
-        reason = "Required demo confirmations and transport margin are present."
+        reason = "Required confirmations are present and the estimated pickup fits within the remaining prototype food-time estimate."
     add_event(
         batch_id,
         "DETERMINISTIC_SAFETY_GATE",

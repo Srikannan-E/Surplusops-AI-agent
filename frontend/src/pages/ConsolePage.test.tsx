@@ -20,6 +20,7 @@ const apiMocks = vi.hoisted(() => ({
   describeQuickRescueFood: vi.fn(),
   createFoodEvent: vi.fn(),
   deleteFoodEvent: vi.fn(),
+  getFoodSafetyEstimate: vi.fn(),
   getRecipientHandoverDetails: vi.fn(),
   getRecipientDeliveryPin: vi.fn(),
   getCompostVerificationCode: vi.fn(),
@@ -42,6 +43,7 @@ const demoEvent = {
   venue: 'Demo Hotel',
   location_latitude: 25.2048,
   location_longitude: 55.2708,
+  cooked_at: new Date(Date.now() - 20 * 60_000).toISOString(),
   start: '2026-11-16T18:00:00+04:00',
   end: '2026-11-16T22:00:00+04:00',
   guest_count: 120,
@@ -60,6 +62,20 @@ const demoEvent = {
     source: 'user' as const,
     confirmed: true,
   }],
+}
+
+async function confirmFoodDetails() {
+  const cookedAtInput = screen.getByLabelText('Food cooked at') as HTMLInputElement
+  if (!cookedAtInput.value) {
+    const cookedAt = new Date(Date.now() - 20 * 60_000)
+    const localValue = new Date(cookedAt.getTime() - cookedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+    fireEvent.change(cookedAtInput, { target: { value: localValue } })
+  }
+  await waitFor(() => expect(apiMocks.getFoodSafetyEstimate).toHaveBeenCalled())
+  const confirmation = screen.getByRole('checkbox', { name: /I reviewed the cooked time, venue setting, and food type/ })
+  expect((confirmation as HTMLInputElement).disabled).toBe(false)
+  fireEvent.click(confirmation)
+  expect((confirmation as HTMLInputElement).checked).toBe(true)
 }
 
 const makeEvent = (type: string, summary: string): JobEvent => ({
@@ -81,10 +97,13 @@ function makeJob(overrides: Partial<DemoJob> = {}): DemoJob {
     batch_id: 'DEMO-TEST-1',
     status: 'DRAFT',
     venue_name: 'Demo Hotel',
+    contact: 'Demo kitchen · +971 50 000 0000',
     event_name: 'Banquet',
     dishes: ['Vegetable biryani', 'Grilled chicken'],
     food_summary: 'Vegetable biryani, Grilled chicken',
     photo_name: 'food.jpg',
+    cooked_at: new Date(Date.now() - 20 * 60_000).toISOString(),
+    estimated_pickup_at: new Date(Date.now() + 20 * 60_000).toISOString(),
     estimated_weight_kg: 24,
     untouched_confirmed: false,
     allergens: ['Dairy'],
@@ -156,6 +175,24 @@ describe('ConsolePage three-state presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     apiMocks.getFoodEvents.mockResolvedValue([demoEvent])
+    apiMocks.getFoodSafetyEstimate.mockResolvedValue({
+      remaining_seconds: 90 * 60,
+      remaining_minutes: 90,
+      venue_pickup_deadline: new Date(Date.now() + 90 * 60_000).toISOString(),
+      food_cooked_at: demoEvent.cooked_at,
+      venue_setting: 'indoor',
+      food_category: 'cooked_perishable',
+      ambient_temperature_c: 23,
+      temperature_source: 'prototype indoor assumption',
+      max_window_minutes: 240,
+      eligible_for_donation: true,
+      pickup_eta_minutes: 20,
+      pickup_eta_fits: true,
+      recommendation: 'pickup_estimate_available',
+      policy: 'prototype-temperature-time-estimate-v1',
+      assumed: true,
+      disclaimer: 'Prototype estimate only; not an official UAE food-safety rule or a food-safety determination.',
+    })
     apiMocks.getRecords.mockResolvedValue([])
     apiMocks.getHotelRecord.mockResolvedValue({
       record_id: 'HR-TEST',
@@ -339,6 +376,18 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.queryByLabelText('Food cooked at (optional)')).toBeNull()
   })
 
+  it('locks the cooked time from an existing event during confirmation', async () => {
+    setJob(makeJob({ event_id: demoEvent.id }))
+    render(<ConsolePage />)
+    await getToCheckView()
+    fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+
+    const cookedAtInput = await screen.findByLabelText('Food cooked at') as HTMLInputElement
+    expect(cookedAtInput.disabled).toBe(true)
+    expect(screen.getByText('Using the cooked time saved with this event.')).toBeTruthy()
+    expect(screen.queryByText('An off-site pickup cannot be offered for this request. Follow your venue procedure.')).toBeNull()
+  })
+
   it('does not treat a legacy event start as its cooked time', async () => {
     setJob(makeJob())
     apiMocks.getFoodEvents.mockResolvedValue([{ ...demoEvent, cooked_at: undefined }])
@@ -384,7 +433,14 @@ describe('ConsolePage three-state presentation', () => {
   })
 
   it('shows unknown safety details in the Food Bank acknowledgement inbox', async () => {
-    setJob(makeJob({ status: 'COMPOST_REQUESTED' }))
+    const safetyNotice = {
+      ...makeEvent('SAFETY_DETAILS_NOT_PROVIDED', 'Kitchen safety details were not provided.'),
+      payload: {
+        missing_details: ['Food handling history is known'],
+        message: 'Kitchen safety details were not provided.',
+      },
+    }
+    setJob(makeJob({ status: 'COMPOST_REQUESTED', events: [makeEvent('JOB_CREATED', 'Created'), safetyNotice] }))
     apiMocks.getRecords.mockResolvedValue([{
       id: 'safety-ack-1',
       service: 'uae-food-bank',
@@ -399,28 +455,140 @@ describe('ConsolePage three-state presentation', () => {
     }])
     render(<FoodBankPortalPage />)
 
-    expect(await screen.findByText('DETAILS NOT PROVIDED')).toBeTruthy()
-    expect(screen.getByText('Food handling history is known')).toBeTruthy()
-    expect(screen.getByText('Kitchen did not provide safety details; compost fallback will be used.')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Food donation not offered' })).toBeTruthy()
+    expect(screen.getByText('Food handling history was not confirmed')).toBeTruthy()
+    expect(screen.getByText(/Food Bank acceptance is unavailable because required kitchen details were not confirmed/)).toBeTruthy()
+    expect(screen.getByText('Business Bay')).toBeTruthy()
+    expect(screen.getByText(/Demo kitchen · \+971 50 000 0000/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Accept food donation request/ })).toBeNull()
+    expect(screen.getByText('UAE Food Bank')).toBeTruthy()
   })
 
   it('replaces event notices with the active rescue ask in the Food Bank portal', async () => {
     setJob(makeJob({ status: 'OFFERING', current_tier: 1 }))
     render(<FoodBankPortalPage />)
 
-    expect(await screen.findByRole('heading', { name: /Can you take 24 kg/ })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Food safe-time countdown' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: /Food request: 24 kg/ })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Prototype food time estimate countdown' })).toBeTruthy()
+    expect(screen.getByText('Food cooked at')).toBeTruthy()
+    expect(screen.getByText('Estimated amount')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Accept food donation request/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Decline food request' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Food Bank event notices' })).toBeTruthy()
   })
 
-  it('shows the safe-window countdown on the logistics driver page', () => {
-    const job = makeJob({ status: 'ACCEPTED', remaining_safe_seconds: 1800 })
+  it('shows the active request beside the timer before response controls and event history', async () => {
+    setJob(makeJob({ status: 'OFFERING', current_tier: 1 }))
+    render(<FoodBankPortalPage />)
+
+    const timer = screen.getByRole('region', { name: 'Prototype food time estimate countdown' })
+    const request = screen.getByRole('status', { name: 'New food request' })
+    const response = screen.getByRole('button', { name: /Accept food donation request/ })
+    const responseCard = response.closest('section') as HTMLElement
+    const history = screen.getByRole('region', { name: 'Food Bank event notices' })
+    expect(timer.compareDocumentPosition(request) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(request.compareDocumentPosition(responseCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(responseCard.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(request).getByText('Vegetable biryani, Grilled chicken')).toBeTruthy()
+    expect(within(request).getByText('Business Bay')).toBeTruthy()
+  })
+
+  it('shows the charity a clear incoming-request notice', () => {
+    setJob(makeJob({ status: 'OFFERING', current_tier: 2 }))
+    render(<CharityPortalPage />)
+
+    expect(screen.getByRole('heading', { name: 'Food request sent to Registered Charity' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /Food request: 24 kg/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Accept food donation request/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Decline food request' })).toBeTruthy()
+  })
+
+  it('shows the Food Bank a neutral non-offer status after a compost fallback', () => {
+    setJob(makeJob({ status: 'COMPOST_REQUESTED' }))
+    render(<FoodBankPortalPage />)
+
+    expect(screen.getByRole('heading', { name: 'No food donation offer is active' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Food pickup stopped' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Accept food donation request/ })).toBeNull()
+  })
+
+  it('shows logistics that no donation pickup is assigned after a compost fallback', () => {
+    setJob(makeJob({ status: 'COMPOST_REQUESTED' }))
+    render(<DriverPortalPage />)
+
+    expect(screen.getByRole('heading', { name: 'No food pickup is assigned' })).toBeTruthy()
+    expect(screen.getByText(/Do not collect food/)).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Food pickup stopped' })).toBeNull()
+  })
+
+  it('does not open logistics actions from a Food Bank-only share link', async () => {
+    window.localStorage.removeItem(portalCapabilityStorageKey('DEMO-TEST-1'))
+    window.history.replaceState({}, '', '/portal/food-bank?job=DEMO-TEST-1')
+    setJob(makeJob({ status: 'OFFERING', current_tier: 1 }))
+    render(<FoodBankPortalPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Food pickup & delivery' }))
+    expect(await screen.findByText(/Open the Food Donation Logistics link/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Confirm food pickup' })).toBeNull()
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('ticks the logistics driver countdown using a monotonic clock', () => {
+    const now = new Date('2027-01-01T00:00:00.000Z')
+    const job = makeJob({
+      status: 'ACCEPTED',
+      remaining_safe_seconds: 1800,
+      clock_speed: 60,
+      server_time: new Date(now.getTime() + 60 * 60_000).toISOString(),
+    })
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
     setJob(job)
     render(<DriverPortalPage />)
 
-    expect(screen.getByRole('region', { name: 'Food safe-time countdown' })).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: 'Food safe-time countdown' }))
-      .getByText(/^\d{2}:\d{2}$/)).toBeTruthy()
+    const countdown = screen.getByRole('region', { name: 'Prototype food time estimate countdown' })
+    expect(within(countdown).getByText('30:00')).toBeTruthy()
+    act(() => vi.advanceTimersByTime(1100))
+    expect(within(countdown).getByText('29:00')).toBeTruthy()
+    vi.useRealTimers()
+  })
+
+  it('ticks the Food Bank countdown while an eligible offer is open', () => {
+    const now = new Date()
+    const job = makeJob({
+      status: 'OFFERING',
+      current_tier: 1,
+      remaining_safe_seconds: 600,
+      server_time: now.toISOString(),
+    })
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    setJob(job)
+    render(<FoodBankPortalPage />)
+
+    const countdown = screen.getByRole('region', { name: 'Prototype food time estimate countdown' })
+    expect(within(countdown).getByText('10:00')).toBeTruthy()
+    act(() => vi.advanceTimersByTime(1100))
+    expect(within(countdown).getByText('09:59')).toBeTruthy()
+    vi.useRealTimers()
+  })
+
+  it('ticks the active dashboard countdown despite client and server wall-clock skew', () => {
+    const now = new Date()
+    const job = makeJob({
+      status: 'OFFERING',
+      remaining_safe_seconds: 600,
+      server_time: new Date(now.getTime() + 60 * 60_000).toISOString(),
+    })
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    setJob(job)
+    render(<ConsolePage />)
+
+    expect(screen.getByLabelText('10:00 time left')).toBeTruthy()
+    act(() => vi.advanceTimersByTime(1100))
+    expect(screen.getByLabelText('09:59 time left')).toBeTruthy()
+    vi.useRealTimers()
   })
 
   it('shows the driver pickup code in the accepted charity portal', async () => {
@@ -447,21 +615,21 @@ describe('ConsolePage three-state presentation', () => {
     render(<FoodBankPortalPage />)
 
     expect(screen.queryByText('Report an operational update')).toBeNull()
-    expect(screen.getByRole('region', { name: 'SafiOps conversation' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Talk to SafiOps' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Service messages' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Service messages' })).toBeTruthy()
     expect(screen.getByLabelText('Ask a question or send an update')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Reply with a message' })).toBeNull()
     expect(screen.getAllByRole('textbox')).toHaveLength(1)
 
     const message = screen.getByLabelText('Ask a question or send an update')
     fireEvent.change(message, { target: { value: 'What is the pickup ETA?' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to SafiOps' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send service message' }))
     await waitFor(() => expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledWith(
       job.batch_id, 'What is the pickup ETA?',
     ))
 
     fireEvent.change(message, { target: { value: 'We can take all 20 kg.' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to SafiOps' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send service message' }))
     await waitFor(() => expect(apiMocks.sendPartnerReply).toHaveBeenCalledWith(
       job.batch_id, 'food_bank', 'We can take all 20 kg.',
     ))
@@ -483,7 +651,7 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(await screen.findByLabelText('Ask a question or send an update'), {
       target: { value: 'Vehicle delayed 40 minutes.' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to SafiOps' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send service message' }))
     await waitFor(() => expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledWith(
       job.batch_id, 'Vehicle delayed 40 minutes.',
     ))
@@ -508,7 +676,7 @@ describe('ConsolePage three-state presentation', () => {
 
     const message = await screen.findByLabelText('Ask a question or send an update')
     fireEvent.change(message, { target: { value: 'Cancel this rescue because the event team changed the plan.' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to SafiOps' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send service message' }))
     expect(await screen.findByRole('dialog', { name: 'Confirm rescue cancellation' })).toBeTruthy()
     expect(apiMocks.sendSurpriseUpdate).toHaveBeenCalledTimes(1)
 
@@ -528,7 +696,7 @@ describe('ConsolePage three-state presentation', () => {
       setJob(makeJob())
       const { unmount } = render(<Page />)
       expect(screen.queryByText('Report an operational update')).toBeNull()
-      expect(screen.getByRole('region', { name: 'SafiOps conversation' })).toBeTruthy()
+      expect(screen.getByRole('region', { name: 'Service messages' })).toBeTruthy()
       expect(screen.getByLabelText('Ask a question or send an update')).toBeTruthy()
       expect(screen.getAllByRole('textbox')).toHaveLength(1)
       unmount()
@@ -588,11 +756,11 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(screen.getByRole('dialog', { name: 'Demo controls' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Reset job' })).toBeNull()
-    expect(await screen.findByLabelText('Food Bank portal QR code')).toBeTruthy()
-    expect(Number(screen.getByLabelText('Food Bank portal QR code').getAttribute('width'))).toBeGreaterThanOrEqual(200)
-    expect(screen.getByLabelText('Driver portal QR code')).toBeTruthy()
-    expect(screen.getByLabelText('Charity portal QR code')).toBeTruthy()
-    expect(screen.getByLabelText('Organic waste portal QR code')).toBeTruthy()
+    expect(await screen.findByLabelText('UAE Food Bank portal QR code')).toBeTruthy()
+    expect(Number(screen.getByLabelText('UAE Food Bank portal QR code').getAttribute('width'))).toBeGreaterThanOrEqual(200)
+    expect(screen.getByLabelText('Food Donation Logistics portal QR code')).toBeTruthy()
+    expect(screen.getByLabelText('Registered Charity portal QR code')).toBeTruthy()
+    expect(screen.getByLabelText('Food Waste Recycling portal QR code')).toBeTruthy()
     const links = within(screen.getByLabelText('Shareable service links'))
       .getAllByRole('link', { name: 'Open ↗' })
     expect(links).toHaveLength(4)
@@ -752,6 +920,25 @@ describe('ConsolePage three-state presentation', () => {
     expect(within(history).getAllByRole('listitem')[1].textContent).toContain('Accepted')
     expect(within(history).getAllByRole('listitem')[0].getAttribute('title')).toBe('Safe window expired.')
     expect(within(tracking).getByRole('region', { name: 'Recent rescue activity' })).toBeTruthy()
+  })
+
+  it('explains why donation was blocked when the timer still has time', () => {
+    setJob(makeJob({
+      status: 'COMPOST_REQUESTED',
+      remaining_safe_seconds: 84 * 60,
+      events: [
+        makeEvent('WINDOW_COMPUTED', 'The prototype estimate has 84 minutes remaining.'),
+        {
+          ...makeEvent('COMPOST_REQUESTED', 'A safe-disposal fallback was requested.'),
+          payload: { reason: 'Food handling and temperature history is unknown.' },
+        },
+      ],
+    }))
+    render(<ConsolePage />)
+
+    expect(screen.getByText(/UAE Food Bank and charity were not contacted:/).textContent).toContain(
+      'Food handling and temperature history is unknown.',
+    )
   })
 
   it('records agent update responses in recent activity', () => {
@@ -946,6 +1133,7 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(await screen.findByLabelText('Driver pickup code')).toBeTruthy()
     expect(screen.getByText('12345678')).toBeTruthy()
+    expect(screen.getByText(/When the driver arrives to collect the food, give them this 8-digit code/)).toBeTruthy()
     expect(document.querySelector('.ticket-stub .lucide-landmark')).toBeTruthy()
     expect(document.querySelector('.ticket-stub .lucide-recycle')).toBeNull()
     expect(apiMocks.getRecipientHandoverDetails).toHaveBeenCalledWith('DEMO-TEST-1')
@@ -1070,12 +1258,15 @@ describe('ConsolePage three-state presentation', () => {
     const command = setJob(job)
     render(<DriverPortalPage />)
 
-    expect(await screen.findByRole('heading', { name: 'Driver pickup and delivery' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Food pickup and delivery' })).toBeTruthy()
     const pickupField = screen.getByLabelText('Pickup code') as HTMLInputElement
     expect(pickupField.type).toBe('text')
     expect(pickupField.inputMode).toBe('numeric')
+    expect(pickupField.maxLength).toBe(8)
+    expect((screen.getByRole('button', { name: 'Confirm food pickup' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(pickupField, { target: { value: '00123456' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Verify code and record pickup' }))
+    expect((screen.getByRole('button', { name: 'Confirm food pickup' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm food pickup' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('PICKUP_CONFIRMED', 'driver', {
       pickup_code: '00123456',
       temperature_c: 4,
@@ -1098,7 +1289,10 @@ describe('ConsolePage three-state presentation', () => {
     const pinField = screen.getByLabelText('Recipient delivery PIN') as HTMLInputElement
     expect(pinField.type).toBe('text')
     expect(pinField.inputMode).toBe('numeric')
+    expect(pinField.maxLength).toBe(6)
+    expect((screen.getByRole('button', { name: 'Verify PIN & confirm delivery' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(pinField, { target: { value: '006543' } })
+    expect((screen.getByRole('button', { name: 'Verify PIN & confirm delivery' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Verify PIN & confirm delivery' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith('DELIVERY_CONFIRMED', 'driver', {
       pin: '006543',
@@ -1130,6 +1324,7 @@ describe('ConsolePage three-state presentation', () => {
     expect(await screen.findByRole('heading', { name: 'Driver has collected the food' })).toBeTruthy()
     expect(await screen.findByText('654321')).toBeTruthy()
     expect(screen.getByLabelText('Delivery PIN for driver')).toBeTruthy()
+    expect(screen.getByText(/When the driver arrives with the food, give them this 6-digit PIN/)).toBeTruthy()
     expect(apiMocks.getRecipientDeliveryPin).toHaveBeenCalledWith(job.batch_id)
   })
 
@@ -1148,20 +1343,20 @@ describe('ConsolePage three-state presentation', () => {
     vi.mocked(useJobSync).mockReturnValue(syncValue(job))
     const { rerender } = render(<ComposterPortalPage />)
 
-    expect(await screen.findByRole('heading', { name: 'Collection booking' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Food-waste pickup request' })).toBeTruthy()
     expect(screen.getByRole('list', { name: 'Collection booking progress' })).toBeTruthy()
     expect(screen.getByText('Accept', { selector: 'strong' })).toBeTruthy()
     expect(screen.getByText('Schedule', { selector: 'strong' })).toBeTruthy()
     expect(screen.getByText('Verify', { selector: 'strong' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Accept collection booking' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Accept food-waste pickup' })).toBeTruthy()
     expect(screen.queryByLabelText('Kitchen collection code')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Accept collection booking' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Accept food-waste pickup' }))
     expect(command).toHaveBeenCalledWith('COMPOST_ACCEPTED', 'composter')
 
     vi.mocked(useJobSync).mockReturnValue(syncValue({ ...job, compost_booking_status: 'accepted' }))
     rerender(<ComposterPortalPage />)
     expect(screen.getByLabelText('Proposed collection time')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Schedule collection' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule food-waste pickup' }))
     expect(command).toHaveBeenCalledWith('COMPOST_SCHEDULED', 'composter', expect.objectContaining({ scheduled_at: expect.any(String) }))
 
     vi.mocked(useJobSync).mockReturnValue(syncValue({
@@ -1171,7 +1366,7 @@ describe('ConsolePage three-state presentation', () => {
     }))
     rerender(<ComposterPortalPage />)
     expect(screen.getByLabelText('Kitchen collection code')).toBeTruthy()
-    const verify = screen.getByRole('button', { name: 'Verify code & confirm collection' })
+    const verify = screen.getByRole('button', { name: 'Verify code & confirm recycling pickup' })
     expect((verify as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(screen.getByLabelText('Kitchen collection code'), { target: { value: '321654' } })
     expect((verify as HTMLButtonElement).disabled).toBe(false)
@@ -1283,7 +1478,10 @@ describe('ConsolePage three-state presentation', () => {
     await getToCheckView()
 
     expect(screen.queryByText('60:00')).toBeNull()
+    expect(screen.queryByText('Prototype time estimate')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+    expect((screen.getByRole('button', { name: 'Confirm and find a home' }) as HTMLButtonElement).disabled).toBe(true)
+    await confirmFoodDetails()
     expect((screen.getByRole('button', { name: 'Confirm and find a home' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
 
@@ -1293,6 +1491,43 @@ describe('ConsolePage three-state presentation', () => {
       expect.objectContaining({ untouched_confirmed: false, handling_history_confirmed: false, photo_name: 'meal.jpg' }),
     )
     expect(screen.queryByText('60:00')).toBeNull()
+  })
+
+  it('allows intake confirmation when the pickup estimate does not fit so the backend can apply its fallback', async () => {
+    apiMocks.getFoodSafetyEstimate.mockResolvedValue({
+      remaining_seconds: 30 * 60,
+      remaining_minutes: 30,
+      venue_pickup_deadline: new Date(Date.now() + 30 * 60_000).toISOString(),
+      food_cooked_at: demoEvent.cooked_at,
+      venue_setting: 'indoor',
+      food_category: 'cooked_perishable',
+      ambient_temperature_c: 23,
+      temperature_source: 'prototype indoor assumption',
+      max_window_minutes: 240,
+      eligible_for_donation: false,
+      pickup_eta_minutes: 20,
+      pickup_eta_fits: false,
+      recommendation: 'insufficient_time_for_pickup',
+      policy: 'prototype-temperature-time-estimate-v1',
+      assumed: true,
+      disclaimer: 'Prototype estimate only.',
+    })
+    const job = makeJob({ event_id: demoEvent.id })
+    const command = setJob(job)
+    render(<ConsolePage />)
+    await getToCheckView()
+    fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+
+    await confirmFoodDetails()
+    const confirmButton = screen.getByRole('button', { name: 'Confirm and find a home' }) as HTMLButtonElement
+    expect(confirmButton.disabled).toBe(false)
+    expect(screen.queryByText('An off-site pickup cannot be offered for this request. Follow your venue procedure.')).toBeNull()
+    fireEvent.click(confirmButton)
+    await waitFor(() => expect(command).toHaveBeenCalledWith(
+      'CHEF_CONFIRMED',
+      'chef',
+      expect.objectContaining({ pickup_plan_confirmed: true }),
+    ))
   })
 
   it('sends the chef-entered surplus weight with confirmation', async () => {
@@ -1307,13 +1542,56 @@ describe('ConsolePage three-state presentation', () => {
     })
     fireEvent.click(screen.getByLabelText('Food is untouched and has not been served'))
     fireEvent.click(screen.getByLabelText('Food handling history is known'))
+    await confirmFoodDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
 
     expect(vi.mocked(useJobSync).mock.results[0]?.value.command).toHaveBeenCalledWith(
       'CHEF_CONFIRMED',
       'chef',
-      expect.objectContaining({ estimated_weight_kg: 8.5 }),
+      expect.objectContaining({
+        estimated_weight_kg: 8.5,
+        venue_setting: 'indoor',
+        food_category: 'cooked_perishable',
+        cooked_at: expect.any(String),
+      }),
     )
+  })
+
+  it('blocks outdoor confirmation when live temperature is unavailable', async () => {
+    apiMocks.getFoodSafetyEstimate.mockImplementation(async (payload: { venue_setting: string }) => {
+      if (payload.venue_setting === 'outdoor') throw new Error('Live outdoor temperature is unavailable. No estimate was made.')
+      return {
+        remaining_seconds: 90 * 60,
+        remaining_minutes: 90,
+        venue_pickup_deadline: new Date(Date.now() + 90 * 60_000).toISOString(),
+        food_cooked_at: demoEvent.cooked_at,
+        venue_setting: 'indoor',
+        food_category: 'cooked_perishable',
+        ambient_temperature_c: 23,
+        temperature_source: 'prototype indoor assumption',
+        max_window_minutes: 240,
+        eligible_for_donation: true,
+        pickup_eta_minutes: 20,
+        pickup_eta_fits: true,
+        recommendation: 'pickup_estimate_available',
+        policy: 'prototype-temperature-time-estimate-v1',
+        assumed: true,
+        disclaimer: 'Prototype estimate only; not an official UAE food-safety rule or a food-safety determination.',
+      }
+    })
+    setJob(makeJob())
+    render(<ConsolePage />)
+    await getToCheckView()
+    fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+    fireEvent.click(screen.getByLabelText(/Outdoors \/ not air-conditioned/))
+
+    expect(await screen.findByText(/Live outdoor temperature is unavailable/)).toBeTruthy()
+    await waitFor(() => expect(apiMocks.getFoodSafetyEstimate).toHaveBeenCalledWith(expect.objectContaining({
+      venue_setting: 'outdoor',
+      latitude: demoEvent.location_latitude,
+      longitude: demoEvent.location_longitude,
+    })))
+    expect((screen.getByRole('button', { name: 'Confirm and find a home' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('starts the rescue ladder from a voice description without photos', async () => {
@@ -1340,6 +1618,7 @@ describe('ConsolePage three-state presentation', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Review food details' }))
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+    await confirmFoodDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
 
     expect(command).toHaveBeenCalledWith('END_OF_SERVICE_CONFIRMED', 'chef', { outcome: 'some_left' })
@@ -1373,15 +1652,16 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
     fireEvent.click(screen.getByLabelText('Food is untouched and has not been served'))
     fireEvent.click(screen.getByLabelText('Food handling history is known'))
+    await confirmFoodDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
 
     await waitFor(() => expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', expect.objectContaining({
       dishes: ['Vegetable biryani'],
-      intake_method: 'combined',
-      voice_note: 'Vegetable biryani',
       untouched_confirmed: true,
       handling_history_confirmed: true,
+      intake_method: 'menu_selection',
     })))
+    expect(command.mock.calls.at(-1)?.[2]).not.toHaveProperty('voice_note')
   })
 
   it('suggests a saved-menu dish from a voice description for chef confirmation', async () => {
@@ -1429,6 +1709,7 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Vegetable biryani/ }))
     fireEvent.click(screen.getByRole('checkbox', { name: /salad.*New item/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
+    await confirmFoodDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
 
     await waitFor(() => expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', expect.objectContaining({
@@ -1505,6 +1786,7 @@ describe('ConsolePage three-state presentation', () => {
     fireEvent.change(screen.getByLabelText('Food details'), { target: { value: 'Three untouched trays of biryani' } })
     fireEvent.click(screen.getByLabelText('Untouched and never served'))
     fireEvent.click(screen.getByLabelText('Handling and temperature history known'))
+    await confirmFoodDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Start food plan' }))
 
     await waitFor(() => expect(command).toHaveBeenCalledWith('CHEF_CONFIRMED', 'chef', expect.objectContaining({
@@ -1574,9 +1856,10 @@ describe('ConsolePage three-state presentation', () => {
     await getToCheckView()
     fireEvent.click(screen.getByRole('button', { name: 'Food details look right' }))
 
-    expect(screen.getByText(/These safety details are optional/)).toBeTruthy()
+    expect(screen.getByText(/The pickup-time estimate alone is not enough.*If either is unknown/)).toBeTruthy()
     fireEvent.click(screen.getByLabelText('Food is untouched and has not been served'))
     fireEvent.click(screen.getByLabelText('Food handling history is known'))
+    await confirmFoodDetails()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm and find a home' }))
     expect(vi.mocked(useJobSync).mock.results[0]?.value.command).toHaveBeenCalledWith(
       'CHEF_CONFIRMED',

@@ -66,7 +66,7 @@ export function OrganiserPage() {
         <div>
           <div className="eyebrow">05 / Manager review</div>
           <h1>Manager review</h1>
-          <p className="subtitle">A demo alert appears at 30 minutes. The manager can pause the agent and decide what happens next.</p>
+          <p className="subtitle">This demo timer illustrates manager review only. It is separate from the venue-approved pickup deadline and is not a food-safety timer.</p>
         </div>
         <StatusPill tone={takenOver ? 'success' : 'blocked'}>{takenOver ? 'MANAGER IN CONTROL' : 'REVIEW NEEDED'}</StatusPill>
       </div>
@@ -77,7 +77,7 @@ export function OrganiserPage() {
             <span className="small-mono">BATCH {session.batch_id}</span>
             <h2>{session.venue_name} · {session.event_name}</h2>
           </div>
-          <StatusPill tone="blocked">30 MINUTES LEFT / DEMO ALERT</StatusPill>
+          <StatusPill tone="blocked">ILLUSTRATIVE DEMO TIMER</StatusPill>
         </div>
         <div className="countdown-large" aria-live="polite">{displayTime}</div>
         <p className="panel-description">This example countdown is not a food-safety timer and does not come from a venue system.</p>

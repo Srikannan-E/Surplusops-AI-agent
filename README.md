@@ -345,7 +345,7 @@ The main supported variables are listed here; see [backend/.env.example](./backe
 | `DATABASE_URL` | SQLite connection URL; PostgreSQL is not currently supported |
 | `PUBLIC_BASE_URL` | Public origin used when generating links and QR codes |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origin allowlist |
-| `DEMO_ADMIN_TOKEN` | Secret for protected demo-admin controls; minimum 32 characters in production |
+| `DEMO_ADMIN_TOKEN` | Backend-only production secret validated at startup; never sent to or entered in the browser |
 | `PORTAL_CAPABILITY_SECRET` | HMAC signer for scoped partner capabilities; minimum 32 characters in production |
 | `AI_PROVIDER_ORDER` | Provider order, normally `nvidia,gemini,fallback` |
 | `AI_CALLS_PER_JOB_MAX` | Maximum model calls before deterministic fallback |

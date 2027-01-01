@@ -65,7 +65,6 @@ export const portalCapabilityStorageKey = (batchId: string) => `surplusops.porta
 const ownerCapabilityStorageKey = (batchId: string) => `surplusops.owner-capability.${batchId}`
 const linkedCapabilityStorageKey = (batchId: string) => `surplusops.linked-capability.${batchId}`
 export const portalCapabilitiesUpdatedEvent = 'surplusops:portal-capabilities-updated'
-const demoAdminTokenStorageKey = 'surplusops.demo-admin-token'
 const sessionJobStorageKey = 'surplusops.session-job-id'
 let sessionJobCreation: Promise<DemoJob> | null = null
 
@@ -75,27 +74,6 @@ export function getSessionDemoJobId(): string | null {
 
 export function setSessionDemoJobId(batchId: string): void {
   window.sessionStorage.setItem(sessionJobStorageKey, batchId)
-}
-
-export function isDemoAdminTokenRequired(): boolean {
-  return (window as Window & {
-    __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean }
-  }).__SURPLUSOPS_CONFIG__?.demoAdminTokenRequired === true
-}
-
-function demoAdminHeaders(): Record<string, string> {
-  const token = window.sessionStorage.getItem(demoAdminTokenStorageKey)
-  return token ? { 'X-Demo-Admin-Token': token } : {}
-}
-
-export function saveDemoAdminToken(token: string): void {
-  const normalized = token.trim()
-  if (normalized) window.sessionStorage.setItem(demoAdminTokenStorageKey, normalized)
-  else window.sessionStorage.removeItem(demoAdminTokenStorageKey)
-}
-
-export function getDemoAdminToken(): string {
-  return window.sessionStorage.getItem(demoAdminTokenStorageKey) ?? ''
 }
 
 export function getLinkedJobId(search = window.location.search): string | null {
@@ -207,11 +185,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = typeof body?.detail === 'string'
       ? body.detail
       : 'Request rejected. Check the form fields and try again.'
-    if (response.status === 401 && detail === 'A valid demo admin token is required.') {
-      throw new Error(
-        'This demo action needs administrator access. Ask the demo operator to verify the current DEMO_ADMIN_TOKEN in Railway Variables.',
-      )
-    }
     if (response.status === 403 && detail === 'A valid portal link for this job is required.') {
       throw new Error(
         'This portal tab is not linked to the active rescue. Open it using the matching Share link or QR in Demo controls. If the rescue started before portal links were issued, start a new demo rescue.',
@@ -393,14 +366,7 @@ export async function sendJobCommand(
     : actor === 'driver' ? 'driver'
       : actor === 'recipient' ? window.location.pathname.includes('charity') ? 'charity' : 'food_bank'
         : 'organiser'
-  const adminCommand = type === 'SCENARIO_SELECTED'
-  if (adminCommand && isDemoAdminTokenRequired() && !getDemoAdminToken()) {
-    throw new Error('This demo action needs administrator access. Ask the demo operator to verify the current DEMO_ADMIN_TOKEN in Railway Variables.')
-  }
-  const headers = {
-    ...(scope ? portalAuthorizationHeaders(batchId, scope) : {}),
-    ...(adminCommand ? demoAdminHeaders() : {}),
-  }
+  const headers = scope ? portalAuthorizationHeaders(batchId, scope) : {}
   return request<DemoJob & { portal_capabilities?: Record<string, string>; owner_capability?: string }>(`/api/jobs/${encodeURIComponent(batchId)}/commands`, {
     method: 'POST',
     body: JSON.stringify({ type, actor, payload, idempotency_key: crypto.randomUUID() }),

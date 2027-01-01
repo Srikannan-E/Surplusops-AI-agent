@@ -43,9 +43,9 @@ Before an offer can be sent, venue staff enter the food's cooked time, select in
 - Voice dictation uses the device browser's speech-recognition service; audio is not sent to SafiOps by this feature. HTTPS and microphone/speech permission are required, and some browsers require internet access for recognition. Typing is always available. The separate server-side transcription endpoint is not configured and returns an explicit unavailable response.
 - On the same computer, `http://localhost` is treated as a secure context by modern browsers. A phone opening the computer over a plain LAN address such as `http://192.168...` is not a secure context, so voice dictation and geolocation may be blocked. Use the deployed HTTPS site or an HTTPS development tunnel for phone testing. Desktop browsers can select image files; supported phones can open the camera from the photo controls.
 
-The public-demo safety banner is always shown. The configured admin token gates demo reset, story selection, clock changes, and `/api/demo/*` admin routes. Enter the token in Demo controls in each browser tab. Partner QR capabilities remain separate, scoped, signed links. Changing `PORTAL_CAPABILITY_SECRET` invalidates previously shared links; restore/reissue links for active rescues and redistribute them.
+The public-demo safety banner is always shown. `DEMO_ADMIN_TOKEN` is validated by the backend at production startup and must remain a server-only Railway Variable; it is never exposed to the browser. Interactive demo operations are authorized with the job's signed, scoped organizer capability, while partner QR capabilities remain separately scoped. Changing `PORTAL_CAPABILITY_SECRET` invalidates previously shared links; restore/reissue links for active rescues and redistribute them.
 
-Starting a new rescue after a completed one resets the single shared demo job and therefore requires the demo admin token. Keep that token with the organizer; mentors and judges can use the current demo without it, but should not reset the shared job themselves.
+Starting a new rescue after a completed one resets the organizer's current demo job. No token entry is needed in the browser; the server validates the organizer capability for the selected job.
 
 ## 3. Check the deployment
 
@@ -93,7 +93,7 @@ Test restores regularly: stop the service, preserve the current database, restor
 
 ## 6. Rotate secrets
 
-1. Set a new `DEMO_ADMIN_TOKEN` in Railway Variables and redeploy; re-enter it in each admin browser tab.
+1. Set a new `DEMO_ADMIN_TOKEN` in Railway Variables and redeploy. Keep it server-side; it is not entered into browser tabs.
 2. For `PORTAL_CAPABILITY_SECRET`, schedule a short partner-link outage, change the secret, redeploy, restore links from Demo controls for active rescues, and distribute the new QR/URLs. Existing signed capabilities cannot be carried across the rotation.
 3. Rotate optional provider credentials in their provider consoles, update Railway Variables, redeploy, and review AI health/fallback status.
 4. Never print secret values in logs or attach `.env` files to issues.

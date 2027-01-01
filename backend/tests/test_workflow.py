@@ -138,7 +138,7 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["status"], "not_ready")
 
-    def test_public_demo_admin_controls_require_configured_token(self):
+    def test_admin_controls_use_scoped_owner_capability_without_browser_admin_token(self):
         job = self.client.get("/api/jobs/active").json()
         command = {
             "type": "SCENARIO_SELECTED",
@@ -147,14 +147,18 @@ class RescueWorkflowTests(unittest.TestCase):
             "idempotency_key": "admin-scenario-test",
         }
         with patch.object(main_app.settings, "demo_admin_token", "test-admin-token"):
-            denied = self.client.post(f"/api/jobs/{job['batch_id']}/commands", json=command)
-            self.assertEqual(denied.status_code, 401)
-            allowed = self.client.post(
+            denied = self.client.post(
                 f"/api/jobs/{job['batch_id']}/commands",
                 json=command,
-                headers={"X-Demo-Admin-Token": "test-admin-token"},
+                headers={"Authorization": "Bearer invalid-capability"},
             )
+            self.assertEqual(denied.status_code, 403)
+            allowed = self.client.post(f"/api/jobs/{job['batch_id']}/commands", json=command)
             self.assertEqual(allowed.status_code, 200)
+            self.assertEqual(
+                self.client.get(f"/api/demo/requests?batch_id={job['batch_id']}").status_code,
+                200,
+            )
             clock = self.client.post(
                 f"/api/jobs/{job['batch_id']}/commands",
                 json={
@@ -177,10 +181,6 @@ class RescueWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(reset.status_code, 200, reset.text)
             self.assertNotEqual(reset.json()["batch_id"], job["batch_id"])
-            self.assertEqual(
-                self.client.get("/api/demo/requests").status_code,
-                401,
-            )
 
     def test_judges_can_create_independent_rescue_jobs(self):
         with patch.object(main_app.settings, "demo_admin_token", None):

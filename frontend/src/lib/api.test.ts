@@ -9,7 +9,6 @@ import {
   portalCapabilityStorageKey,
   resolveApiBaseUrl,
   resolvePublicBaseUrl,
-  saveDemoAdminToken,
   sendJobCommand,
 } from './api'
 
@@ -74,9 +73,6 @@ describe('portal capability headers', () => {
   })
 
   it('does not require the admin token for an owner-authorized reset', async () => {
-    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
-      demoAdminTokenRequired: true,
-    }
     const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -144,31 +140,16 @@ describe('portal capability headers', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ actor: 'driver', payload: { pickup_code: '00123456' } })
   })
 
-  it('still protects scenario selection when the required token is empty', async () => {
-    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
-      demoAdminTokenRequired: true,
-    }
-    const fetchMock = vi.fn()
+  it('sends scenario selection with the scoped organiser capability, without an admin token', async () => {
+    sessionStorage.setItem('surplusops.owner-capability.DEMO-TEST', capability('DEMO-TEST', 'organiser'))
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(sendJobCommand('DEMO-TEST', 'SCENARIO_SELECTED', 'organiser', { scenario: 'happy_path' }))
-      .rejects.toThrow('This demo action needs administrator access')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
+    await sendJobCommand('DEMO-TEST', 'SCENARIO_SELECTED', 'organiser', { scenario: 'happy_path' })
 
-  it('explains how to correct a rejected admin token', async () => {
-    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired?: boolean } }).__SURPLUSOPS_CONFIG__ = {
-      demoAdminTokenRequired: true,
-    }
-    saveDemoAdminToken('stale-token')
-    const fetchMock = vi.fn().mockResolvedValue(new Response(
-      JSON.stringify({ detail: 'A valid demo admin token is required.' }),
-      { status: 401, headers: { 'Content-Type': 'application/json' } },
-    ))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(sendJobCommand('DEMO-TEST', 'SCENARIO_SELECTED', 'organiser', { scenario: 'happy_path' }))
-      .rejects.toThrow('This demo action needs administrator access')
+    const headers = new Headers(fetchMock.mock.calls[0][1].headers)
+    expect(headers.get('Authorization')).toBe(`Bearer ${capability('DEMO-TEST', 'organiser')}`)
+    expect(headers.has('X-Demo-Admin-Token')).toBe(false)
   })
 
   it('uses the saved compost capability for a previously opened compost tab', async () => {

@@ -713,9 +713,6 @@ describe('ConsolePage three-state presentation', () => {
   })
 
   it('keeps per-session reset visible without exposing admin controls', async () => {
-    ;(window as Window & { __SURPLUSOPS_CONFIG__?: { demoAdminTokenRequired: boolean } }).__SURPLUSOPS_CONFIG__ = {
-      demoAdminTokenRequired: true,
-    }
     const command = setJob(makeJob())
     render(<ConsolePage />)
     fireEvent.click(screen.getByRole('button', { name: 'Open demo controls' }))

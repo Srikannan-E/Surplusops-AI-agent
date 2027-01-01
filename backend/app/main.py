@@ -32,7 +32,7 @@ except ImportError:
 from fastapi import FastAPI, Header, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from app.config import settings
 from app.domain.models import (
     CharityRequest,
@@ -172,12 +172,6 @@ app.add_middleware(
 )
 
 
-def _require_demo_admin_token(token: str | None) -> None:
-    expected = settings.demo_admin_token
-    if expected and (token is None or not secrets.compare_digest(token, expected)):
-        raise HTTPException(status_code=401, detail="A valid demo admin token is required.")
-
-
 def _enforce_ai_request_limit(request: Request) -> None:
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
@@ -199,20 +193,6 @@ def _enforce_ai_request_limit(request: Request) -> None:
             for ip in expired:
                 _ai_request_timestamps.pop(ip, None)
 
-
-@app.middleware("http")
-async def protect_demo_admin_routes(request: Request, call_next):
-    path = request.url.path
-    admin_route = path == "/api/demo" or path.startswith("/api/demo/")
-    partner_event_route = path.startswith("/api/demo/events/")
-    if admin_route and not partner_event_route and settings.demo_admin_token:
-        supplied = request.headers.get("x-demo-admin-token")
-        if not secrets.compare_digest(supplied or "", settings.demo_admin_token):
-            return JSONResponse(
-                {"detail": "A valid demo admin token is required."},
-                status_code=401,
-            )
-    return await call_next(request)
 
 SERVICE_MODELS = {
     "reloop": ReloopRequest,
@@ -2123,10 +2103,7 @@ def post_job_command(
     command: JobCommand,
     http_request: Request,
     authorization: str | None = Header(default=None),
-    x_demo_admin_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    if command.type == "SCENARIO_SELECTED":
-        _require_demo_admin_token(x_demo_admin_token)
     with _job_command_lock:
         job = get_job(batch_id)
         if job is None:
@@ -4469,9 +4446,7 @@ def get_demo_audit_pdf(batch_id: str, authorization: str | None = Header(default
 def get_demo_requests(
     batch_id: str | None = None,
     authorization: str | None = Header(default=None),
-    x_demo_admin_token: str | None = Header(default=None),
 ) -> list[dict[str, Any]]:
-    _require_demo_admin_token(x_demo_admin_token)
     if not batch_id:
         raise HTTPException(status_code=422, detail="A rescue batch ID is required.")
     _require_portal_capability(batch_id, authorization, {"organiser", "food_bank", "driver", "charity", "compost"})
@@ -4552,10 +4527,9 @@ def serve_frontend(path: str = "") -> Response:
         if requested.name == "index.html":
             html = requested.read_text(encoding="utf-8")
             public_base_url = json.dumps(settings.public_base_url).replace("<", "\\u003c")
-            admin_token_required = json.dumps(bool(settings.demo_admin_token))
             config_script = (
                 "<script>window.__SURPLUSOPS_CONFIG__="
-                f"{{publicBaseUrl:{public_base_url},demoAdminTokenRequired:{admin_token_required}}};"
+                f"{{publicBaseUrl:{public_base_url}}};"
                 "</script>"
             )
             html = html.replace("</head>", f"{config_script}</head>", 1)

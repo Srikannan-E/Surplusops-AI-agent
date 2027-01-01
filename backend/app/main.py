@@ -2673,7 +2673,22 @@ def post_job_command(
                 option for option in legal_recipient_options(job, recipient_history)
                 if option["outcome"] == "donation"
             ]
-            chosen_recipient, option_metadata = select_legal_option(recipient_options, job)
+            planner_choice, option_metadata = select_legal_option(recipient_options, job)
+            chosen_recipient = next(
+                (
+                    option for option in recipient_options
+                    if option.get("id") == "recipient-food-bank" and option.get("legal")
+                ),
+                None,
+            )
+            planner_recipient = planner_choice.get("recipient") if planner_choice else "no legal recipient"
+            option_metadata = {
+                **option_metadata,
+                "rationale": (
+                    f"The planner ranked {planner_recipient}, but the rescue order offers eligible food "
+                    "to UAE Food Bank first; registered charities are considered only after a Food Bank decline."
+                ),
+            }
             job["recipient_selection_required"] = True
             job["recipient_options_considered"] = [
                 option["recipient"] for option in recipient_options if option["legal"]
@@ -2806,6 +2821,7 @@ def post_job_command(
                 reason = str(payload.get("reason", "")).strip()
                 if not reason:
                     raise HTTPException(status_code=422, detail="Choose a decline reason.")
+                decline_reason = reason
                 _record_tool_call(
                     job,
                     "replan",
@@ -2821,7 +2837,7 @@ def post_job_command(
                     status="declined",
                     destination_location="Registered charity hub (simulated)" if tier == "2" else "UAE Food Bank hub (simulated)",
                 )
-                if tier == "1":
+                if tier == "1" and _remaining_seconds(job) >= 20 * 60:
                     job["food_bank_decline_reason"] = reason
                     job["current_tier"] = 2
                     job["rungs"]["2"]["state"] = "offered"
@@ -2871,9 +2887,25 @@ def post_job_command(
                     )
                     job["food_donation_request_record_id"] = charity_offer_record["id"]
                 else:
-                    job["charity_decline_reason"] = reason
-                    _append_job_event(job, event_type, command.actor, True, {"recipient": recipient, "reason": reason})
-                    _run_existing_rescue(job, "decline", "decline")
+                    if tier == "2":
+                        job["charity_decline_reason"] = reason
+                        _run_existing_rescue(job, "decline", "decline")
+                    else:
+                        compost_reason = (
+                            "UAE Food Bank declined, and the remaining prototype food-time "
+                            "estimate is too short for the estimated charity pickup. "
+                            "The charity offer was not sent."
+                        )
+                        job["rungs"]["2"]["state"] = "failed"
+                        job["rungs"]["2"]["attempts"].append({
+                            "recipient": "Registered charity",
+                            "state": "blocked",
+                            "reason": compost_reason,
+                        })
+                    _append_job_event(job, event_type, command.actor, True, {
+                        "recipient": recipient,
+                        "reason": decline_reason,
+                    })
                     job["rungs"]["3"]["state"] = "active"
                     job["rungs"]["1"]["state"] = "declined"
                     job["current_tier"] = 3
@@ -2884,11 +2916,25 @@ def post_job_command(
                     _record_tool_call(
                         job,
                         "request_compost_booking",
-                        {"reason": "all recipients declined", "weight_kg": job["estimated_weight_kg"]},
-                        "No eligible recipient accepted; request simulated composting.",
+                        {
+                            "reason": compost_reason if tier == "1" else "all recipients declined",
+                            "weight_kg": job["estimated_weight_kg"],
+                        },
+                        (
+                            "The remaining pickup window cannot support another human-consumption offer; "
+                            "request simulated composting."
+                            if tier == "1"
+                            else "No eligible recipient accepted; request simulated composting."
+                        ),
                         force_compost=True,
                     )
-                    _append_job_event(job, "COMPOST_REQUESTED", "agent", True, {"reason": "all recipients declined"})
+                    _append_job_event(
+                        job,
+                        "COMPOST_REQUESTED",
+                        "agent",
+                        True,
+                        {"reason": compost_reason if tier == "1" else "all recipients declined"},
+                    )
             else:
                 if _remaining_seconds(job) < 20 * 60:
                     cancellation_reason = "The prototype time estimate no longer covers the estimated pickup time."

@@ -88,10 +88,10 @@ These are **user-supplied prototype assumptions**, not validated UAE food-safety
 ### Recipient, logistics, and fallback flow
 
 1. The application evaluates the confirmed details using its demo rules.
-2. Eligible food is offered to the simulated Food Bank; a decline may move the offer to a simulated charity.
+2. Eligible food is always offered to the simulated UAE Food Bank first. Only after a Food Bank decline does the application offer it to a simulated charity, and only when the estimated pickup still fits within the remaining prototype time.
 3. A partner can accept, decline, partially accept, or provide a message. The application records the agent’s interpretation and the workflow outcome.
 4. An accepted offer creates simulated handover credentials and can create a simulated logistics request.
-5. If the time or other deterministic gates fail, an offer is withdrawn/cancelled and a compost fallback can be requested. If an active logistics request exists, the simulation records its cancellation too.
+5. If the Food Bank declines too late for the estimated charity pickup, the charity offer is not sent and compost is requested. A charity decline or an acceptance that no longer fits the pickup-time gate also routes to compost. If the countdown fully expires, active offers and logistics are cancelled and the organizer is asked to request compost or close the plan.
 6. The organizer, partner portals, and dashboard can see the current status and recent rescue history for the authorized rescue.
 
 Estimated pickup timestamps are estimates derived from configured demo ETAs; they are not appointments or live routing guarantees. No real partner is contacted and no driver is dispatched.

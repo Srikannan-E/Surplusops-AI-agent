@@ -2688,6 +2688,86 @@ class RescueWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(recovered.json()["status"], "ACCEPTED")
         self.assertEqual(recovered.json()["selected_recipient"], "registered-charity")
+
+    def test_live_rescue_always_offers_to_food_bank_before_charity(self):
+        job = self.client.get("/api/jobs/active").json()
+        batch_id = job["batch_id"]
+        charity_choice = {
+            "id": "recipient-charity-a",
+            "recipient": "Registered Charity A",
+            "outcome": "donation",
+            "legal": True,
+        }
+        with patch(
+            "app.main.select_legal_option",
+            return_value=(charity_choice, {"rationale": "Charity was historically more likely to accept."}),
+        ) as planner:
+            offered = self.job_command(
+                batch_id,
+                "food-bank-first-intake",
+                "CHEF_CONFIRMED",
+                "chef",
+                {
+                    "dishes": ["Fruit platter"],
+                    "photo_name": "banquet.png",
+                    "untouched_confirmed": True,
+                    "estimated_weight_kg": 8,
+                },
+            )
+
+        planner.assert_called_once()
+        self.assertEqual(offered.status_code, 200, offered.text)
+        self.assertEqual(offered.json()["status"], "OFFERING")
+        self.assertEqual(offered.json()["current_tier"], 1)
+        self.assertEqual(
+            {item["service"]: item["status"] for item in offered.json()["external_tracking"]}["food-bank"],
+            "requested",
+        )
+        self.assertNotIn("charity", {
+            item["service"] for item in offered.json()["external_tracking"]
+        })
+        self.assertEqual(storage.list_records("registered-charity"), [])
+
+    def test_late_food_bank_decline_routes_to_compost_without_contacting_charity(self):
+        job = self.client.get("/api/jobs/active").json()
+        batch_id = job["batch_id"]
+        offered = self.job_command(
+            batch_id,
+            "late-decline-intake",
+            "CHEF_CONFIRMED",
+            "chef",
+            {
+                "dishes": ["Fruit platter"],
+                "photo_name": "banquet.png",
+                "untouched_confirmed": True,
+                "estimated_weight_kg": 8,
+            },
+        )
+        self.assertEqual(offered.json()["current_tier"], 1)
+        current = storage.get_job(batch_id)
+        current["remaining_safe_seconds"] = 19 * 60
+        current["clock_anchor"] = datetime.now(timezone.utc).isoformat()
+        storage.save_job(batch_id, current)
+
+        declined = self.job_command(
+            batch_id,
+            "late-food-bank-decline",
+            "OFFER_DECLINED",
+            "recipient",
+            {"reason": "No capacity"},
+        )
+
+        self.assertEqual(declined.status_code, 200, declined.text)
+        self.assertEqual(declined.json()["status"], "COMPOST_REQUESTED")
+        self.assertEqual(declined.json()["current_tier"], 3)
+        self.assertTrue(any(event["type"] == "COMPOST_REQUESTED" for event in declined.json()["events"]))
+        blocked_charity = next(
+            attempt
+            for attempt in declined.json()["rungs"]["2"]["attempts"]
+            if attempt["state"] == "blocked"
+        )
+        self.assertIn("charity offer was not sent", blocked_charity["reason"])
+        self.assertEqual(storage.list_records("registered-charity"), [])
         self.assertTrue(storage.verify_event_chain(storage.list_events(batch_id)))
 
     def test_expired_accepted_job_is_revoked_before_pickup(self):

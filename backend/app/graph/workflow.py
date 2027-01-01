@@ -49,16 +49,29 @@ class RescueState(TypedDict, total=False):
 
 def safety_gate(state: RescueState) -> RescueState:
     batch_id = state["batch_id"]
+    remaining_minutes = state["remaining_safe_minutes"]
+    minimum_donation_window_met = remaining_minutes >= 60
     enough_time = (
         state["pickup_eta_minutes"] + state["safety_buffer_minutes"]
-        <= state["remaining_safe_minutes"]
+        <= remaining_minutes
     )
     handling_known = state.get("handling_history_confirmed", False)
-    eligible = state["untouched_confirmed"] and handling_known and enough_time
+    eligible = (
+        state["untouched_confirmed"]
+        and handling_known
+        and minimum_donation_window_met
+        and enough_time
+    )
     if not state["untouched_confirmed"]:
         reason = "Untouched/unserved status was not confirmed."
     elif not handling_known:
         reason = "Food handling and temperature history is unknown."
+    elif not minimum_donation_window_met:
+        reason = (
+            f"Only {remaining_minutes} minutes remain. The demo pickup estimate is "
+            f"{state['pickup_eta_minutes']} minutes, but this prototype requires at least "
+            "60 minutes remaining before an off-site donation offer can be sent."
+        )
     elif not enough_time:
         reason = "The estimated pickup would take longer than the remaining prototype food-time estimate."
     else:

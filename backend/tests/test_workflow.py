@@ -921,6 +921,40 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(result["selected_recipient"], "reloop")
         self.assertEqual(storage.list_records("uae-food-bank"), [])
 
+    def test_40_minutes_remaining_reports_minimum_donation_window_not_eta_failure(self):
+        result = run_rescue(self.make_request(
+            batch_id="TEST-BATCH-040-MINIMUM",
+            remaining_safe_minutes=40,
+            pickup_eta_minutes=20,
+            safety_buffer_minutes=0,
+        ))
+
+        self.assertFalse(result["safety_eligible"])
+        self.assertIn("demo pickup estimate is 20 minutes", result["safety_reason"])
+        self.assertIn("requires at least 60 minutes remaining", result["safety_reason"])
+        self.assertEqual(storage.list_records("uae-food-bank"), [])
+
+    def test_countdown_resumes_from_legacy_frozen_fallback_snapshot(self):
+        now = datetime.now(timezone.utc)
+        stopped_at = now - timedelta(minutes=5)
+        batch_id = "TEST-FALLBACK-CLOCK-RESUME"
+        job = {
+            "batch_id": batch_id,
+            "status": "COMPOST_REQUESTED",
+            "remaining_safe_seconds": 40 * 60,
+            "clock_speed": 1,
+            "clock_anchor": stopped_at.isoformat(),
+            "clock_stopped_at": stopped_at.isoformat(),
+            "cancelled": True,
+        }
+        storage.save_job(batch_id, job)
+
+        normalized = main_app._normalize_job(job)
+
+        self.assertIsNone(normalized["clock_stopped_at"])
+        self.assertGreaterEqual(_remaining_seconds(normalized), 34 * 60)
+        self.assertLessEqual(_remaining_seconds(normalized), 35 * 60)
+
     def test_existing_rescue_uses_remaining_estimate_when_legacy_deadline_is_missing(self):
         job = self.client.post("/api/jobs").json()
         job.pop("venue_pickup_deadline", None)

@@ -1327,9 +1327,19 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
     job.setdefault("plan_cancellation_notified", False)
     job.setdefault("clock_stopped_at", None)
     job.setdefault("rescue_started_at", None)
+    if job.get("clock_stopped_at") and job.get("status") in {"COMPOST_REQUESTED", "HUMAN_TAKEOVER"}:
+        stopped_at = _parse_utc_datetime(job["clock_stopped_at"])
+        elapsed = max(0, (datetime.now(timezone.utc) - stopped_at).total_seconds())
+        job["remaining_safe_seconds"] = max(
+            0,
+            int(job["remaining_safe_seconds"] - elapsed * max(1, job.get("clock_speed", 1))),
+        )
+        job["clock_anchor"] = datetime.now(timezone.utc).isoformat()
+        job["clock_stopped_at"] = None
+        save_job(job["batch_id"], job)
     if (
         not job["clock_stopped_at"]
-        and (job.get("status") in {"SEALED", "COMPOST_REQUESTED", "HUMAN_TAKEOVER", "WINDOW_EXPIRED"} or job.get("cancelled"))
+        and job.get("status") in {"SEALED", "WINDOW_EXPIRED"}
     ):
         stopped_at = datetime.now(timezone.utc).isoformat()
         job["remaining_safe_seconds"] = _remaining_seconds(job)
@@ -1436,7 +1446,7 @@ def _append_job_event(
         _event_summary(event_type, payload),
         {"actor": actor, "simulated": simulated, "payload": payload},
     )
-    if event_type in {"AUDIT_SEALED", "COMPOST_REQUESTED", "HUMAN_TAKEOVER"}:
+    if event_type == "AUDIT_SEALED":
         anchor = _parse_utc_datetime(job["clock_anchor"])
         stopped_at = _parse_utc_datetime(event["created_at"])
         elapsed = max(0, (stopped_at - anchor).total_seconds())
@@ -2675,12 +2685,7 @@ def post_job_command(
                         bool(job.get("approved_items")) if job.get("event_id") else True
                     ),
                     "handling_history_confirmed": job.get("handling_history_confirmed") is True,
-                    "remaining_safe_minutes": (
-                        max(0, remaining_for_offer // 60)
-                        if job.get("human_food_pickup_eligible") is True
-                        and remaining_for_offer >= 60 * 60
-                        else 0
-                    ),
+                    "remaining_safe_minutes": max(0, remaining_for_offer // 60),
                     "pickup_eta_minutes": 20,
                     "safety_buffer_minutes": 0,
                 }

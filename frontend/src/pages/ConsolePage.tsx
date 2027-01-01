@@ -114,7 +114,7 @@ function timerPaint(remainingSeconds: number) {
 }
 
 function useLiveRemainingSeconds(job: DemoJob) {
-  const stopped = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER', 'WINDOW_EXPIRED'].includes(job.status) || job.cancelled
+  const stopped = ['SEALED', 'WINDOW_EXPIRED'].includes(job.status)
   const speed = job.clock_speed > 0 ? job.clock_speed : 1
   const snapshotKey = `${job.server_time}:${job.remaining_safe_seconds}:${speed}`
   const [monotonicNow, setMonotonicNow] = useState(() => performance.now())
@@ -1317,12 +1317,25 @@ function getEarlierAttempts(job: DemoJob) {
   )
 }
 
-function getDonationBlockReason(job: DemoJob) {
-  const reasonEvent = [...job.events].reverse().find((event) =>
+function getDonationBlockReason(job: DemoJob, sourceEvent?: JobEvent) {
+  const reasonEvent = sourceEvent ?? [...job.events].reverse().find((event) =>
     ['COMPOST_REQUESTED', 'HUMAN_CONSUMPTION_BLOCKED'].includes(event.type)
     && typeof event.payload.reason === 'string',
   )
-  return String(reasonEvent?.payload.reason ?? 'Required food safety details were not confirmed.')
+  const reason = String(reasonEvent?.payload.reason ?? 'Required food safety details were not confirmed.')
+  if (
+    reason === 'The estimated pickup would take longer than the remaining prototype food-time estimate.'
+    && job.remaining_safe_seconds > 0
+    && job.remaining_safe_seconds < 60 * 60
+  ) {
+    const remainingMinutes = Math.ceil(job.remaining_safe_seconds / 60)
+    const windowEvent = [...job.events].reverse().find((event) => event.type === 'WINDOW_COMPUTED')
+    const pickupEta = typeof windowEvent?.payload.pickup_eta_minutes === 'number'
+      ? windowEvent.payload.pickup_eta_minutes
+      : 20
+    return `Only ${remainingMinutes} minutes remain. The demo pickup estimate is ${pickupEta} minutes, but this prototype requires at least 60 minutes remaining before an off-site donation offer can be sent.`
+  }
+  return reason
 }
 
 function WeatherCloudIcon({ size = 62 }: { size?: number }) {
@@ -1924,8 +1937,12 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
         <section className="activity-log-wrapper" aria-label="Recent rescue activity">
           <strong>Recent activity</strong>
           <ol aria-label="Food plan history" className="rescue-plan-history">
-            {history.map((event) => (
-              <li key={`${event.id}-${event.seq}`} title={String(event.payload.message ?? event.payload.reason ?? event.summary)}>
+            {history.map((event) => {
+              const hasDonationBlockReason = ['COMPOST_REQUESTED', 'HUMAN_CONSUMPTION_BLOCKED'].includes(event.type)
+              const eventReason = hasDonationBlockReason
+                ? getDonationBlockReason(job, event)
+                : String(event.payload.message ?? event.payload.reason ?? event.summary)
+              return <li key={`${event.id}-${event.seq}`} title={eventReason}>
                 <span aria-hidden="true" className={`activity-marker marker-${activityLabel(event).toLowerCase()}`}>
                   {activityLabel(event) === 'Expired' ? '!' : activityLabel(event) === 'Cancelled' || activityLabel(event) === 'Declined' ? <X size={8} /> : '•'}
                 </span>
@@ -1937,15 +1954,18 @@ function WorkingView({ job, onAgentError }: { job: DemoJob; onAgentError: (messa
                     {event.type === 'JUDGEMENT_SURPRISE_UPDATE' && (
                       <p>{String(event.payload.reply ?? event.summary)}</p>
                     )}
-                    {['WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED', 'COMPOST_REQUESTED', 'HUMAN_CONSUMPTION_BLOCKED'].includes(event.type) && (
+                    {['WINDOW_EXPIRED', 'WINDOW_EXPIRED_DECISION', 'RESCUE_CLOSED'].includes(event.type) && (
                       <p>{String(event.payload.reason ?? event.summary)}</p>
+                    )}
+                    {hasDonationBlockReason && (
+                      <p>{eventReason}</p>
                     )}
                     {event.type === 'SAFETY_DETAILS_NOT_PROVIDED' && (
                       <p>{String(event.payload.message ?? event.summary)}</p>
                     )}
                   </div>
                 </li>
-            ))}
+            })}
           </ol>
         </section>
         <ol className="mobile-activity-grid" aria-hidden="true">

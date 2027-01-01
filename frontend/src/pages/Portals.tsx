@@ -20,8 +20,7 @@ function SafeWindowStatus({ job }: { job: DemoJob }) {
   const snapshotAt = useRef(performance.now())
   const snapshotKey = `${job.server_time}:${job.remaining_safe_seconds}:${job.clock_speed}`
   const started = job.status !== 'DRAFT'
-  const terminal = ['SEALED', 'COMPOST_REQUESTED', 'HUMAN_TAKEOVER'].includes(job.status)
-    || job.cancelled
+  const terminal = ['SEALED', 'WINDOW_EXPIRED'].includes(job.status)
   useEffect(() => {
     snapshotAt.current = performance.now()
     setMonotonicNow(snapshotAt.current)
@@ -41,10 +40,10 @@ function SafeWindowStatus({ job }: { job: DemoJob }) {
     ? new Date(Date.now() + remaining / Math.max(1, job.clock_speed) * 1000)
     : null
   return <section aria-label="Prototype food time estimate countdown" className={`safe-window-status${remaining <= 900 && started && !terminal ? ' safe-window-urgent' : ''}`}>
-    <div><strong>Time remaining in prototype estimate</strong><span>{!started ? 'Starts when the kitchen confirms the food' : terminal ? 'Pickup plan stopped' : `Demo clock ${job.clock_speed}×`}</span></div>
+    <div><strong>Time remaining in prototype estimate</strong><span>{!started ? 'Starts when the kitchen confirms the food' : terminal ? 'Estimate ended' : `Demo clock ${job.clock_speed}×`}</span></div>
     <strong className="safe-window-clock" aria-live="off">{started ? clockText(remaining) : 'Not started'}</strong>
     {started && expiresAt && !terminal && <small>Prototype estimate ends · {expiresAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</small>}
-    {started && terminal && <small>Timer stopped for this pickup outcome</small>}
+    {started && terminal && <small>Countdown stops when the estimate expires or the plan is complete</small>}
     <p>This timer comes from a prototype calculation, not an official UAE food-safety rule or a safety approval.</p>
   </section>
 }

@@ -591,6 +591,25 @@ describe('ConsolePage three-state presentation', () => {
     vi.useRealTimers()
   })
 
+  it('keeps the dashboard countdown running during human review', () => {
+    const now = new Date()
+    const job = makeJob({
+      status: 'HUMAN_TAKEOVER',
+      cancelled: true,
+      remaining_safe_seconds: 600,
+      server_time: now.toISOString(),
+    })
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    setJob(job)
+    render(<ConsolePage />)
+
+    expect(screen.getByLabelText('10:00 time left')).toBeTruthy()
+    act(() => vi.advanceTimersByTime(1100))
+    expect(screen.getByLabelText('09:59 time left')).toBeTruthy()
+    vi.useRealTimers()
+  })
+
   it('shows the driver pickup code in the accepted charity portal', async () => {
     apiMocks.getRecipientHandoverDetails.mockResolvedValue({ pickup_code: '87654321', delivery_pin: '123456' })
     setJob(makeJob({
@@ -936,6 +955,29 @@ describe('ConsolePage three-state presentation', () => {
     expect(screen.getByText(/UAE Food Bank and charity were not contacted:/).textContent).toContain(
       'Food handling and temperature history is unknown.',
     )
+  })
+
+  it('clarifies legacy 40-minute donation blocks without blaming the 20-minute pickup estimate', () => {
+    setJob(makeJob({
+      status: 'HUMAN_TAKEOVER',
+      cancelled: true,
+      remaining_safe_seconds: 40 * 60,
+      events: [
+        {
+          ...makeEvent('WINDOW_COMPUTED', 'The prototype estimate has time remaining.'),
+          payload: { pickup_eta_minutes: 20 },
+        },
+        {
+          ...makeEvent('HUMAN_CONSUMPTION_BLOCKED', 'An off-site donation offer was not sent.'),
+          payload: { reason: 'The estimated pickup would take longer than the remaining prototype food-time estimate.' },
+        },
+      ],
+    }))
+    render(<ConsolePage />)
+
+    expect(screen.getAllByText(/Only 40 minutes remain/)).toHaveLength(2)
+    expect(screen.getAllByText(/demo pickup estimate is 20 minutes/)).toHaveLength(2)
+    expect(screen.queryByText(/estimated pickup would take longer/)).toBeNull()
   })
 
   it('records agent update responses in recent activity', () => {

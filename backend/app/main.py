@@ -21,6 +21,7 @@ from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 from xml.etree import ElementTree
 
 try:
@@ -242,6 +243,8 @@ DEMO_PICKUP_ETA_MINUTES = 20
 
 
 _demo_scheduler_task: asyncio.Task | None = None
+DEFAULT_JUDGE_EVENT_ID = "event-demo-banquet"
+DUBAI_TIMEZONE = ZoneInfo("Asia/Dubai")
 _logger = logging.getLogger(__name__)
 
 
@@ -422,7 +425,9 @@ def get_compost_verification_code(
 
 @app.get("/api/events")
 def get_events_catalog() -> list[dict[str, Any]]:
-    return list_food_events()
+    _seed_demo_event()
+    events = list_food_events()
+    return sorted(events, key=lambda event: event.get("id") != DEFAULT_JUDGE_EVENT_ID)
 
 
 def _estimate_food_safety(
@@ -626,6 +631,8 @@ def remove_food_event(event_id: str) -> dict[str, Any]:
     with _job_command_lock:
         if get_food_event(event_id) is None:
             raise HTTPException(status_code=404, detail="Event not found.")
+        if event_id == DEFAULT_JUDGE_EVENT_ID:
+            raise HTTPException(status_code=409, detail="The Ramadan Event judge demo card cannot be deleted.")
         active = get_active_job()
         if active and active.get("event_id") == event_id:
             if active.get("status") != "DRAFT":
@@ -652,6 +659,7 @@ def select_food_event(
     batch_id: str | None = None,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _seed_demo_event()
     event = get_food_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
@@ -1354,16 +1362,56 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
     return job
 
 
-def _seed_demo_event() -> None:
-    if get_food_event("event-demo-banquet") is not None:
-        return
+def _seed_demo_event(now: datetime | None = None) -> None:
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current_utc = current.astimezone(timezone.utc)
+    current_dubai = current_utc.astimezone(DUBAI_TIMEZONE)
+    existing = get_food_event(DEFAULT_JUDGE_EVENT_ID)
+    migrate_default_card = existing is None or existing.get("judge_default_version") != 1
+
+    refreshed_at = None
+    if existing:
+        try:
+            refreshed_at = datetime.fromisoformat(
+                str(existing.get("default_cooked_time_refreshed_at", "")).replace("Z", "+00:00")
+            )
+            if refreshed_at.tzinfo is None:
+                refreshed_at = refreshed_at.replace(tzinfo=timezone.utc)
+            refreshed_at = refreshed_at.astimezone(timezone.utc)
+        except ValueError:
+            refreshed_at = None
+    refresh_cooked_time = (
+        migrate_default_card
+        or refreshed_at is None
+        or refreshed_at.astimezone(DUBAI_TIMEZONE).date() != current_dubai.date()
+        or current_utc - refreshed_at >= timedelta(hours=2)
+        or current_utc < refreshed_at
+    )
+    cooked_at = existing.get("cooked_at") if existing and not migrate_default_card else None
+    if refresh_cooked_time:
+        cooked_local = current_dubai - timedelta(minutes=20)
+        if cooked_local.date() != current_dubai.date():
+            cooked_local = current_dubai.replace(hour=0, minute=0, second=0, microsecond=0)
+        cooked_at = cooked_local.isoformat()
+    schedule_date = current_dubai.date().isoformat()
+    update_schedule = (
+        migrate_default_card
+        or existing.get("default_schedule_date") != schedule_date
+    )
+
     event = FoodEvent(
-        id="event-demo-banquet",
-        name="Evening banquet service",
-        type="Banquet",
+        id=DEFAULT_JUDGE_EVENT_ID,
+        name="Ramadan Event",
+        type="Ramadan community iftar",
         venue="Demo Hotel Dubai",
-        start="2026-11-16T18:00:00+04:00",
-        end="2026-11-16T22:00:00+04:00",
+        pickup_location="Dubai, United Arab Emirates · Demo pickup point",
+        location_latitude=25.2048,
+        location_longitude=55.2708,
+        cooked_at=cooked_at,
+        start=current_dubai.replace(hour=18, minute=0, second=0, microsecond=0).isoformat(),
+        end=current_dubai.replace(hour=22, minute=0, second=0, microsecond=0).isoformat(),
         guest_count=120,
         contact="Demo kitchen · demo@example.test",
         status="planned",
@@ -1408,8 +1456,6 @@ def _seed_demo_event() -> None:
                 "confirmed": True,
             },
             {
-                # Ambient / packaged item — needed for Story 1 Charity A allocation
-                # (Charity A accepts ambient/packaged only — assumed category restriction)
                 "id": "menu-wrapped-fruit",
                 "name": "Wrapped fruit boxes",
                 "category": "Dessert",
@@ -1422,9 +1468,53 @@ def _seed_demo_event() -> None:
                 "source": "user",
                 "confirmed": True,
             },
+            {
+                "id": "menu-dates",
+                "name": "Dates",
+                "category": "Dessert",
+                "allergens": [],
+                "halal": "unknown",
+                "diet_tags": ["Vegan", "Vegetarian"],
+                "planned_qty": {"value": 3, "unit": "trays"},
+                "holding": "ambient",
+                "serving": "buffet",
+                "source": "user",
+                "confirmed": True,
+            },
+            {
+                "id": "menu-lentil-soup",
+                "name": "Lentil soup",
+                "category": "Starter",
+                "allergens": [],
+                "halal": "unknown",
+                "diet_tags": ["Vegan", "Vegetarian"],
+                "planned_qty": {"value": 3, "unit": "pots"},
+                "holding": "hot",
+                "serving": "buffet",
+                "source": "user",
+                "confirmed": True,
+            },
         ],
     )
-    save_food_event(event.id, event.model_dump())
+    result = event.model_dump()
+    if existing and not migrate_default_card:
+        result = dict(existing)
+        if update_schedule:
+            result["start"] = current_dubai.replace(hour=18, minute=0, second=0, microsecond=0).isoformat()
+            result["end"] = current_dubai.replace(hour=22, minute=0, second=0, microsecond=0).isoformat()
+        if refresh_cooked_time:
+            result["cooked_at"] = cooked_at
+    if existing and existing.get("food_bank_notice"):
+        result["food_bank_notice"] = existing["food_bank_notice"]
+    result["judge_default_version"] = 1
+    result["default_schedule_date"] = schedule_date
+    result["default_cooked_time_refreshed_at"] = (
+        current_utc.isoformat()
+        if refresh_cooked_time
+        else existing.get("default_cooked_time_refreshed_at")
+    )
+    if existing != result:
+        save_food_event(event.id, result)
 
 
 def _ensure_active_job() -> dict[str, Any]:

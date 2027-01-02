@@ -174,6 +174,7 @@ function mockGeolocation() {
 describe('ConsolePage three-state presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    setJob(makeJob())
     apiMocks.getFoodEvents.mockResolvedValue([demoEvent])
     apiMocks.getFoodSafetyEstimate.mockResolvedValue({
       remaining_seconds: 90 * 60,
@@ -825,6 +826,36 @@ describe('ConsolePage three-state presentation', () => {
 
     expect(await screen.findByRole('button', { name: 'Use event menu' })).toBeTruthy()
     expect(screen.getAllByRole('button', { name: /Quick food plan/ })).toHaveLength(1)
+  })
+
+  it('pins the Ramadan judge event first and does not offer a delete action', async () => {
+    apiMocks.getFoodEvents.mockResolvedValue([
+      { ...demoEvent, id: 'event-user-created', name: 'My dinner menu' },
+      {
+        ...demoEvent,
+        id: 'event-demo-banquet',
+        name: 'Ramadan Event',
+        venue: 'Demo Hotel Dubai',
+        pickup_location: 'Dubai, United Arab Emirates · Demo pickup point',
+        location_latitude: 25.2048,
+        location_longitude: 55.2708,
+        cooked_at: '2027-01-02T10:00:00+04:00',
+      },
+    ])
+    render(<MemoryRouter><EventHubPage /></MemoryRouter>)
+
+    const judgeEvent = await screen.findByRole('heading', { name: /Ramadan Event/ })
+    const userEvent = screen.getByRole('heading', { name: 'My dinner menu' })
+    const judgeCard = judgeEvent.closest('article')
+    const userCard = userEvent.closest('article')
+    expect(judgeCard).not.toBeNull()
+    expect(userCard).not.toBeNull()
+    expect(judgeCard!.compareDocumentPosition(userCard!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('JUDGE DEMO · DUBAI')).toBeTruthy()
+    expect(screen.getByText(/Food cooked at · .*Dubai time/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Delete Ramadan Event' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Delete My dinner menu' })).toBeTruthy()
+    expect(within(judgeCard!).getByRole('button', { name: 'Use event menu' })).toBeTruthy()
   })
 
   it('shows Quick rescue for a saved event without a menu', async () => {

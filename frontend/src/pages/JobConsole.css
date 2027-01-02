@@ -5011,6 +5011,11 @@ button:disabled {
   background: #fff;
 }
 
+.event-hub-item.judge-demo-event {
+  border-color: #9dc9aa;
+  background: #f7fcf8;
+}
+
 .event-hub-item-main {
   display: flex;
   min-width: 0;
@@ -5020,12 +5025,25 @@ button:disabled {
 
 .event-hub-item-main > svg { margin-top: 3px; color: #176844; }
 .event-hub-item-main h2 { margin: 0; font-size: 15px; }
+.judge-demo-badge {
+  display: inline-flex;
+  margin-left: 8px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: #e2f2e7;
+  color: #176844;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  vertical-align: middle;
+}
 .event-hub-item-main p { margin: 4px 0; color: #4f6056; font-size: 13px; }
 .event-hub-item-main small { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: #77847c; font-size: 11px; }
 
 .event-hub-item-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
 .event-hub-item-actions .simple-primary,
 .event-hub-item-actions .simple-secondary { min-height: 36px; padding: 0 11px; font-size: 12px; }
+.event-hub-item.judge-demo-event .event-hub-item-actions { grid-template-columns: 44px minmax(0, 1fr); }
 
 .icon-action {
   display: grid;

@@ -15,6 +15,8 @@ type EventDraft = {
   contact: string
 }
 
+const DEFAULT_JUDGE_EVENT_ID = 'event-demo-banquet'
+
 function emptyDraft(): EventDraft {
   return { name: '', venue: '', pickup_location: '', contact: '' }
 }
@@ -32,6 +34,23 @@ function localDateTimeValue(date: Date): string {
 
 function getEventCookedAt(event: FoodEvent): string {
   return event.cooked_at || ''
+}
+
+function eventScheduleLabel(event: FoodEvent): string {
+  const date = new Date(event.start)
+  if (!Number.isFinite(date.getTime())) return 'Schedule not available'
+  if (event.id !== DEFAULT_JUDGE_EVENT_ID) return date.toLocaleString()
+  return `${formatDubaiDateTime(event.start)} · Dubai time`
+}
+
+function formatDubaiDateTime(value: string): string {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return 'Time not available'
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: 'Asia/Dubai',
+  }).format(date)
 }
 
 export function EventHubPage() {
@@ -63,7 +82,11 @@ export function EventHubPage() {
     }
   }
 
-  useEffect(() => { void loadEvents() }, [])
+  useEffect(() => {
+    void loadEvents()
+    const timer = window.setInterval(() => void loadEvents(), 5 * 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const beginCreate = () => {
     setEditing(null)
@@ -249,6 +272,9 @@ export function EventHubPage() {
   }
 
   const rescueInProgress = Boolean(job && job.status !== 'DRAFT' && job.status !== 'SEALED')
+  const orderedEvents = [...events].sort((a, b) =>
+    Number(b.id === DEFAULT_JUDGE_EVENT_ID) - Number(a.id === DEFAULT_JUDGE_EVENT_ID),
+  )
 
   return <div className="simple-console event-hub">
     <header className="simple-header">
@@ -301,11 +327,11 @@ export function EventHubPage() {
           <button className="quick-rescue-entry" onClick={() => void startIntake(undefined, true)} type="button"><Route size={19} /><span><strong>Quick food plan</strong><small>No event card or menu needed</small></span></button>
           <span className="event-count">{events.length} saved event{events.length === 1 ? '' : 's'}</span>
         </div>
-        {events.length ? <div className="event-hub-list">{events.map((event) => <article className="event-hub-item" key={event.id}>
-          <div className="event-hub-item-main"><CalendarDays size={18} /><div><h2>{event.name}</h2><p>{event.type} · {event.venue}</p><small>{new Date(event.start).toLocaleString()} · {event.menu_items.length ? `${event.menu_items.length} menu items` : 'No menu'}</small><small><MapPin size={13} />{event.pickup_location || event.venue} · {event.contact}</small>{event.food_bank_notice?.status === 'SIMULATED_EVENT_NOTICE_SENT' && <small className="event-notice-status" role="status">Food Bank notified · simulated</small>}</div></div>
+        {events.length ? <div className="event-hub-list">{orderedEvents.map((event) => <article className={`event-hub-item${event.id === DEFAULT_JUDGE_EVENT_ID ? ' judge-demo-event' : ''}`} key={event.id}>
+          <div className="event-hub-item-main"><CalendarDays size={18} /><div><h2>{event.name}{event.id === DEFAULT_JUDGE_EVENT_ID && <span className="judge-demo-badge">JUDGE DEMO · DUBAI</span>}</h2><p>{event.type} · {event.venue}</p><small>{eventScheduleLabel(event)} · {event.menu_items.length ? `${event.menu_items.length} menu items` : 'No menu'}</small>{event.id === DEFAULT_JUDGE_EVENT_ID && event.cooked_at && <small>Food cooked at · {formatDubaiDateTime(event.cooked_at)} Dubai time</small>}<small><MapPin size={13} />{event.pickup_location || event.venue} · {event.contact}</small>{event.food_bank_notice?.status === 'SIMULATED_EVENT_NOTICE_SENT' && <small className="event-notice-status" role="status">Food Bank notified · simulated</small>}</div></div>
           <div className="event-hub-item-actions">
             <button aria-label={`Edit ${event.name}`} className="icon-action" onClick={() => beginEdit(event)} title="Edit event" type="button"><Pencil size={16} /></button>
-            <button aria-label={`Delete ${event.name}`} className="icon-action danger-action" disabled={busy} onClick={() => void remove(event)} title="Delete event" type="button"><Trash2 size={16} /></button>
+            {event.id !== DEFAULT_JUDGE_EVENT_ID && <button aria-label={`Delete ${event.name}`} className="icon-action danger-action" disabled={busy} onClick={() => void remove(event)} title="Delete event" type="button"><Trash2 size={16} /></button>}
             {event.menu_items.length > 0
               ? <button className="simple-primary" onClick={() => void startIntake(event)} type="button"><Camera size={16} />Use event menu</button>
               : <button className="simple-primary" onClick={() => void startIntake(event, true)} type="button"><Route size={16} />Quick food plan</button>}

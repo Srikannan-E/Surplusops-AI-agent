@@ -259,6 +259,44 @@ class RescueWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/jobs/{first['batch_id']}").json()["event_id"], "event-demo-banquet")
         self.assertEqual(self.client.get(f"/api/jobs/{second['batch_id']}").json()["event_id"], "")
 
+    def test_judge_ramadan_event_refreshes_dubai_dates_and_cooked_time_and_cannot_be_deleted(self):
+        first_refresh = datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)
+        _seed_demo_event(first_refresh)
+        event = storage.get_food_event("event-demo-banquet")
+
+        self.assertEqual(event["name"], "Ramadan Event")
+        self.assertEqual(event["location_latitude"], 25.2048)
+        self.assertEqual(event["location_longitude"], 55.2708)
+        self.assertIn("Dubai", event["pickup_location"])
+        self.assertEqual(len(event["menu_items"]), 6)
+        cooked_at = datetime.fromisoformat(event["cooked_at"])
+        self.assertEqual(cooked_at.date().isoformat(), "2027-01-01")
+        self.assertEqual(cooked_at.utcoffset(), timedelta(hours=4))
+        first_cooked_at = event["cooked_at"]
+
+        _seed_demo_event(first_refresh + timedelta(hours=1))
+        self.assertEqual(storage.get_food_event("event-demo-banquet")["cooked_at"], first_cooked_at)
+
+        two_hours_later = first_refresh + timedelta(hours=2)
+        _seed_demo_event(two_hours_later)
+        refreshed = storage.get_food_event("event-demo-banquet")
+        self.assertNotEqual(refreshed["cooked_at"], first_cooked_at)
+        self.assertEqual(
+            datetime.fromisoformat(refreshed["cooked_at"]),
+            two_hours_later.astimezone(main_app.DUBAI_TIMEZONE) - timedelta(minutes=20),
+        )
+
+        next_day = first_refresh + timedelta(days=1, minutes=10)
+        _seed_demo_event(next_day)
+        next_day_event = storage.get_food_event("event-demo-banquet")
+        self.assertEqual(datetime.fromisoformat(next_day_event["start"]).date(), next_day.astimezone(main_app.DUBAI_TIMEZONE).date())
+        self.assertEqual(datetime.fromisoformat(next_day_event["cooked_at"]).date(), next_day.astimezone(main_app.DUBAI_TIMEZONE).date())
+
+        _seed_demo_event()
+        response = self.client.delete("/api/events/event-demo-banquet")
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNotNone(storage.get_food_event("event-demo-banquet"))
+
     def test_charity_handover_credentials_require_the_matching_portal_capability(self):
         job = self.client.post("/api/jobs").json()
         job.update({
